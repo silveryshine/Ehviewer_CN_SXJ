@@ -30,6 +30,7 @@ import java.sql.Statement
  */
 class SqliteRepositories(file: Path) : Repositories, Closeable {
 
+    val databaseFile: Path = file
     private val connection: Connection
     private val lock = Any()
 
@@ -61,6 +62,31 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     override fun close() {
         synchronized(lock) { connection.close() }
+    }
+
+    /** 在线备份（SQLite VACUUM INTO），导入前调用。 */
+    fun backupTo(target: Path) {
+        target.parent?.let { Files.createDirectories(it) }
+        val escaped = target.toAbsolutePath().toString().replace("'", "''")
+        synchronized(lock) {
+            connection.createStatement().use { it.execute("VACUUM INTO '$escaped'") }
+        }
+    }
+
+    /** 导入事务：失败自动回滚，成功提交。 */
+    fun <T> inTransaction(block: () -> T): T = synchronized(lock) {
+        val previousAutoCommit = connection.autoCommit
+        connection.autoCommit = false
+        try {
+            val result = block()
+            connection.commit()
+            result
+        } catch (t: Throwable) {
+            connection.rollback()
+            throw t
+        } finally {
+            connection.autoCommit = previousAutoCommit
+        }
     }
 
     private fun <T> queryAll(sql: String, type: Class<T>): List<T> = synchronized(lock) {

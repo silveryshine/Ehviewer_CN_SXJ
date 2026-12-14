@@ -31,7 +31,7 @@ class DesktopPlatform(
 
     private val settingsStore = PropertiesKeyValueStore(configDirectory.resolve("settings.properties"))
     private val cookieStore = SqliteCookieStore(configDirectory.resolve("cookies.db"))
-    private val repositories = SqliteRepositories(configDirectory.resolve("ehviewer.db"))
+    val repositories = SqliteRepositories(configDirectory.resolve("ehviewer.db"))
     private val httpEngine = DesktopHttpEngine(OkHttpCookieJar(cookieStore))
     private val storageImpl = NioStorage(downloadDirectory)
     private val imageSupport = SkiaImageSupport()

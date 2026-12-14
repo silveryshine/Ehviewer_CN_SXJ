@@ -2,8 +2,11 @@ package com.hippo.ehviewer.desktop.cli;
 
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.parser.GalleryApiParser;
+import com.hippo.ehviewer.core.importer.AndroidImportResult;
 import com.hippo.ehviewer.core.platform.Platform;
 import com.hippo.ehviewer.desktop.DesktopBootstrap;
+import com.hippo.ehviewer.desktop.importer.AndroidDbImporter;
+import com.hippo.ehviewer.desktop.platform.SqliteRepositories;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -49,6 +52,8 @@ public final class SpikeCli {
         String token = null;
         long gid = 0L;
         String page = HOME;
+        String importDb = null;
+        boolean fileWins = false;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -67,6 +72,12 @@ public final class SpikeCli {
                 case "--out":
                     outDir = Paths.get(args[++i]);
                     break;
+                case "--import-db":
+                    importDb = args[++i];
+                    break;
+                case "--import-policy":
+                    fileWins = "file".equalsIgnoreCase(args[++i]);
+                    break;
                 case "--help":
                     printHelp();
                     return;
@@ -76,6 +87,26 @@ public final class SpikeCli {
         }
 
         Platform platform = DesktopBootstrap.init();
+        if (importDb != null) {
+            AndroidDbImporter importer = new AndroidDbImporter(
+                    (SqliteRepositories) platform.repositories(), Paths.get(importDb));
+            AndroidImportResult result = importer.importFromAndroid(fileWins
+                    ? AndroidDbImporter.ConflictPolicy.FILE_WINS
+                    : AndroidDbImporter.ConflictPolicy.DESKTOP_WINS);
+            System.out.println("[import] downloads=" + result.downloads
+                    + " labels=" + result.labels
+                    + " dirnames=" + result.dirnames
+                    + " history=" + result.history
+                    + " filters=" + result.filters
+                    + " blacklist=" + result.blackList
+                    + " favorites=" + result.favorites
+                    + " bookmarks=" + result.bookmarks
+                    + " tags=" + result.tags
+                    + " skipped=" + result.skipped
+                    + " total=" + result.totalImported());
+            System.out.println("[import] backup=" + result.backupPath);
+            System.exit(0);
+        }
         if (cookie != null && !cookie.isEmpty()) {
             seedCookies(platform, cookie);
             System.out.println("[0/4] cookies saved to local store");
@@ -237,5 +268,6 @@ public final class SpikeCli {
 
     private static void printHelp() {
         System.out.println("Usage: spikeCli [--gid N --token HEX] [--page URL] [--cookie \"k=v; ...\"] [--out DIR]");
+        System.out.println("       spikeCli --import-db <eh.export.db> [--import-policy desktop|file]");
     }
 }

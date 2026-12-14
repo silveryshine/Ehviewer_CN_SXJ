@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v1.5（Phase 1 进行中：parser/平台底座完成；仓储接口与桌面 SQLite 第一版完成）
+- 状态：v1.6（Phase 1：parser/平台/仓储完成；Android 导出库导入器第一版完成）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -338,7 +338,7 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [x] 现有解析测试迁入 core（去 Robolectric，29 个通过）。
 - [ ] `AsyncTask` → `TaskRunner`；`Handler` → `Scheduler`（先只覆盖 core 范围）。
 - [x] 仓储接口 + 桌面 SQLite 实现（第一版：实体 JSON data 列；Android 侧适配与 DB 导入待做）。
-- [ ] Android 导出 DB 导入器核心逻辑（`eh.export.db`，冲突以桌面为准，含备份回滚）。
+- [x] Android 导出 DB 导入器核心逻辑（9 张表、桌面优先/文件优先、备份与事务；QUICK_SEARCH 待随 ListUrlBuilder 补）。
 - [ ] CI：core 测试 + Android 构建。
 
 **Phase 2 — 下载与存储（3 周）**
