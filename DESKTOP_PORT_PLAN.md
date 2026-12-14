@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v2.0（Phase 3 主窗口骨架完成；在线验证暂受站点 IP 限流影响，见 `PHASE3_UI_REPORT.md`）
+- 状态：v2.1（Phase 3 主窗口骨架完成，首页列表真实回归通过：25 条）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）

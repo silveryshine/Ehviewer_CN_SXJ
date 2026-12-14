@@ -172,8 +172,9 @@ private fun TopBar(
 private fun GalleryListPane(viewModel: MainViewModel) {
     val state = viewModel.listState
     Column(Modifier.fillMaxSize()) {
+        val pageInfo = if (state.pages > 0) "  ·  ${state.pages} 页" else ""
         Text(
-            "${state.title}  ·  ${state.pages} 页",
+            state.title + pageInfo,
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
