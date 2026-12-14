@@ -25,6 +25,15 @@ public final class CoreSettings {
     private static volatile int thumbResolution = DEFAULT_THUMB_RESOLUTION;
     private static volatile int gallerySite = DEFAULT_GALLERY_SITE;
 
+    private static volatile boolean login;
+    private static volatile boolean showGalleryPages = false;
+    private static volatile boolean saveParseErrorBody = false;
+    private static volatile EventPaneListener eventPaneListener;
+
+    public interface EventPaneListener {
+        void onEventPane(String html);
+    }
+
     private CoreSettings() {
     }
 
@@ -88,5 +97,44 @@ public final class CoreSettings {
         } else {
             gallerySite = value;
         }
+    }
+
+    public static boolean isLogin() {
+        return login;
+    }
+
+    public static void setLogin(boolean value) {
+        login = value;
+    }
+
+    public static boolean getShowGalleryPages() {
+        return showGalleryPages;
+    }
+
+    public static void setShowGalleryPages(boolean value) {
+        showGalleryPages = value;
+    }
+
+    public static boolean getSaveParseErrorBody() {
+        return saveParseErrorBody;
+    }
+
+    public static void setSaveParseErrorBody(boolean value) {
+        saveParseErrorBody = value;
+    }
+
+    public static void setEventPaneListener(EventPaneListener listener) {
+        eventPaneListener = listener;
+    }
+
+    public static void showEventPane(String html) {
+        EventPaneListener listener = eventPaneListener;
+        if (listener != null && html != null) {
+            listener.onEventPane(html);
+        }
+    }
+
+    public static void onParseError(Throwable t) {
+        // 预留：桌面端可接日志/Sentry；当前不落盘。
     }
 }

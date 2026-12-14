@@ -98,7 +98,7 @@ public class GalleryDetailParser {
     }
 
     private static final String OFFENSIVE_STRING =
-            "<p>(And if you choose to ignore this warning, you lose all rights to complain about it in the future.)</p>";
+            "This gallery has been flagged as";
     private static final String PINING_STRING =
             "<p>This gallery is pining for the fjords.</p>";
     private static final String UNAVAILABLE_STRING =

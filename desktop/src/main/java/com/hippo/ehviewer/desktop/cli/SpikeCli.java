@@ -1,5 +1,8 @@
 package com.hippo.ehviewer.desktop.cli;
 
+import com.hippo.ehviewer.client.EhClient;
+import com.hippo.ehviewer.client.EhRequest;
+import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.parser.GalleryApiParser;
 import com.hippo.ehviewer.core.importer.AndroidImportResult;
@@ -19,6 +22,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -54,6 +59,9 @@ public final class SpikeCli {
         String page = HOME;
         String importDb = null;
         boolean fileWins = false;
+        long detailGid = 0L;
+        String detailToken = null;
+        long detailWaitSeconds = 30L;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -77,6 +85,15 @@ public final class SpikeCli {
                     break;
                 case "--import-policy":
                     fileWins = "file".equalsIgnoreCase(args[++i]);
+                    break;
+                case "--detail-gid":
+                    detailGid = Long.parseLong(args[++i]);
+                    break;
+                case "--detail-token":
+                    detailToken = args[++i];
+                    break;
+                case "--detail-wait":
+                    detailWaitSeconds = Long.parseLong(args[++i]);
                     break;
                 case "--help":
                     printHelp();
@@ -106,6 +123,12 @@ public final class SpikeCli {
                     + " skipped=" + result.skipped
                     + " total=" + result.totalImported());
             System.out.println("[import] backup=" + result.backupPath);
+            System.exit(0);
+        }
+
+        if (detailGid != 0L && detailToken != null && !detailToken.isEmpty()) {
+            System.out.println("[engine] getGalleryDetail " + detailGid + "/" + detailToken);
+            runDetail(detailGid, detailToken, detailWaitSeconds);
             System.exit(0);
         }
         if (cookie != null && !cookie.isEmpty()) {
@@ -267,8 +290,44 @@ public final class SpikeCli {
         }
     }
 
+    private static void runDetail(long gid, String token, long waitSeconds) throws InterruptedException {
+        CountDownLatch latch = new CountDownLatch(1);
+        EhClient client = new EhClient();
+        EhRequest request = new EhRequest()
+                .setMethod(EhClient.METHOD_GET_GALLERY_DETAIL)
+                .setArgs("https://e-hentai.org/g/" + gid + "/" + token + "/")
+                .setCallback(new EhClient.Callback<GalleryDetail>() {
+                    @Override
+                    public void onSuccess(GalleryDetail result) {
+                        System.out.println("[engine] title=" + result.title);
+                        System.out.println("[engine] pages=" + result.pages
+                                + " uploader=" + result.uploader
+                                + " rating=" + result.rating
+                                + " tags=" + (result.tags == null ? 0 : result.tags.length));
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onFailure(Exception e) {
+                        System.out.println("[engine] failure: " + e);
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancel() {
+                        System.out.println("[engine] cancelled");
+                        latch.countDown();
+                    }
+                });
+        client.execute(request);
+        if (!latch.await(waitSeconds, TimeUnit.SECONDS)) {
+            System.out.println("[engine] timeout after " + waitSeconds + "s");
+        }
+    }
+
     private static void printHelp() {
         System.out.println("Usage: spikeCli [--gid N --token HEX] [--page URL] [--cookie \"k=v; ...\"] [--out DIR]");
         System.out.println("       spikeCli --import-db <eh.export.db> [--import-policy desktop|file]");
+        System.out.println("       spikeCli --detail-gid N --detail-token HEX [--detail-wait SECONDS]");
     }
 }

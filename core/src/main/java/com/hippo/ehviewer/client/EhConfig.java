@@ -1,9 +1,9 @@
 package com.hippo.ehviewer.client;
 
 /**
- * core 侧的最小 EhConfig：只保留搜索/解析需要的分类位。
+ * core 侧 EhConfig：分类位与 clone；uconfig 相关字段后续按需扩展。
  */
-public final class EhConfig {
+public class EhConfig implements Cloneable {
 
     public static final int MISC = 0x1;
     public static final int DOUJINSHI = 0x2;
@@ -17,6 +17,12 @@ public final class EhConfig {
     public static final int WESTERN = 0x200;
     public static final int ALL_CATEGORY = 0x3ff;
 
-    private EhConfig() {
+    @Override
+    public EhConfig clone() {
+        try {
+            return (EhConfig) super.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

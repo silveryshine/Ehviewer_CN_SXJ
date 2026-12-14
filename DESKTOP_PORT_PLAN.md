@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v1.7（Phase 1：parser/平台/仓储/导入完成；ListUrlBuilder 与 QuickSearch 已迁入 core）
+- 状态：v1.8（Phase 1 内核迁移完成：25/25 parser、EhEngine/EhClient、平台/仓储/导入）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -327,17 +327,18 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 
 **Phase 1 — 内核抽取（4 周，进行中）**
 
-> 2026-12-14 进展：23 个 parser、18 个数据模型、8 个异常类已迁入 core，core 40 个测试全绿；`EhHomeParser`、`MyTagLitParser` 因依赖 UI/平台暂缓（详见 `PHASE1_REPORT.md`、`PHASE1_URL_REPORT.md`）。
+> 2026-12-14 进展：25/25 parser、18 个数据模型、8 个异常类已迁入 core；`EhEngine`/`EhClient` 已完成去 Android 化；core 40 个测试全绿（详见 `PHASE1_REPORT.md`、`PHASE1_ENGINE_REPORT.md`）。
 > 同日平台底座：`CoreSettings` 接 `KeyValueStore`，SQLite Cookie + OkHttp CookieJar，NIO Storage、Skia 图片、HTTP/调度/日志装配完成；CLI 已验证 Cookie 持久化后仍保持登录（详见 `PHASE1_PLATFORM_REPORT.md`）。
 
 - [x] `Settings` 门面 + `KeyValueStore`；`CookieStore` 接口化。
 - [x] Windows 平台实现：Properties 设置、SQLite Cookie、NIO Storage、Skia 图片、OkHttp 装配。
 - [ ] `EhApplication` 拆分：网络/缓存/全局对象注册表下沉 core。
 - [x] 数据模型去 `Parcelable`（core 侧完成；Android 侧未改，按约定不处理）。
-- [x] `client/parser` 全量迁移（23/25；`EhHomeParser`、`MyTagLitParser` 暂缓）。
+- [x] `client/parser` 全量迁移（25/25）。
+- [x] `EhEngine` / `EhClient` 去 `Context`/`AsyncTask`，桌面走 `AppContext.io()` 与平台 HTTP。
 - [x] `ListUrlBuilder` / `GalleryListUrlParser` / `QuickSearch` 迁入 core，补 QUICK_SEARCH 导入。
-- [x] 现有解析测试迁入 core（去 Robolectric，29 个通过）。
-- [ ] `AsyncTask` → `TaskRunner`；`Handler` → `Scheduler`（先只覆盖 core 范围）。
+- [x] 现有解析测试迁入 core（去 Robolectric，40 个通过）。
+- [ ] `Handler` → `Scheduler`（SpiderQueen/下载器，Phase 2）。
 - [x] 仓储接口 + 桌面 SQLite 实现（第一版：实体 JSON data 列；Android 侧适配与 DB 导入待做）。
 - [x] Android 导出 DB 导入器核心逻辑（10 张表、桌面优先/文件优先、备份与事务）。
 - [ ] CI：core 测试 + Android 构建。
