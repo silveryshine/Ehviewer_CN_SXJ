@@ -1,7 +1,9 @@
 package com.hippo.lib.yorozuya;
 
+import java.util.regex.Pattern;
+
 /**
- * core 侧 StringUtils 最小实现（Phase 0 切片）：只保留解析器用到的 XML 实体还原。
+ * core 侧 StringUtils 最小实现：XML 实体、trim、null-safe equals、按字符切分。
  */
 public final class StringUtils {
 
@@ -25,5 +27,23 @@ public final class StringUtils {
             result = result.replace(ESCAPED[i], UNESCAPED[i]);
         }
         return result;
+    }
+
+    public static String trim(String str) {
+        return str == null ? null : str.trim();
+    }
+
+    public static boolean equals(String str1, String str2) {
+        return str1 == null ? str2 == null : str1.equals(str2);
+    }
+
+    public static String[] split(String str, char separatorChar) {
+        if (str == null) {
+            return null;
+        }
+        if (str.isEmpty()) {
+            return new String[0];
+        }
+        return str.split(Pattern.quote(String.valueOf(separatorChar)));
     }
 }

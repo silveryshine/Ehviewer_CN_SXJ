@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v1.2（Phase 0 完成，Go；进入 Phase 1）
+- 状态：v1.3（Phase 1 进行中：数据模型去 Parcelable + 22 个 parser 已迁入 core，测试全绿）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -325,11 +325,15 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 > 范围调整（2026-12-14）：数据类与 `Parcelable`、`DownloadInfo`（greenDAO）耦合，整包迁移会让 Android 端无法编译。Phase 0 改为先做**纵向切片**验证网络/解析/图片链路；`client/parser/data` 的全量迁移与 App 切换放到 Phase 1，与去 Parcelable 改造一起做。
 > 环境说明：本机原本无 JDK/Android SDK。已用便携 JDK 21（`%LOCALAPPDATA%\ehviewer-build\jdk21`）与本地 Gradle 9.6 完成 core/desktop 构建；Android SDK 尚未安装，因此 `:app` 构建未在 Phase 0 验证。
 
-**Phase 1 — 内核抽取（4 周）**
+**Phase 1 — 内核抽取（4 周，进行中）**
+
+> 2026-12-14 进展：22 个 parser、18 个数据模型、8 个异常类已迁入 core，29 个测试全绿；`ListUrlBuilder`/`EhHomeParser`/`MyTagLitParser` 因依赖 UI/平台暂缓（详见 `PHASE1_REPORT.md`）。
 
 - [ ] `Settings` 门面 + `KeyValueStore`；`CookieStore` 接口化。
 - [ ] `EhApplication` 拆分：网络/缓存/全局对象注册表下沉 core。
-- [ ] 数据模型去 `Parcelable`，Android 侧用 `GlobalStuff` 句柄过渡。
+- [x] 数据模型去 `Parcelable`（core 侧完成；Android 侧未改，按约定不处理）。
+- [x] `client/parser` 全量迁移（22/25；3 个暂缓）。
+- [x] 现有解析测试迁入 core（去 Robolectric，29 个通过）。
 - [ ] `AsyncTask` → `TaskRunner`；`Handler` → `Scheduler`（先只覆盖 core 范围）。
 - [ ] 仓储接口 + Android greenDAO 适配 + 桌面 JDBC 实现（表结构对齐）。
 - [ ] Android 导出 DB 导入器核心逻辑（`eh.export.db`，冲突以桌面为准，含备份回滚）。
