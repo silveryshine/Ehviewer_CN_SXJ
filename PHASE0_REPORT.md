@@ -10,21 +10,26 @@
 首页 HTML → 提取 /g/<gid>/<token> → api.php gdata → GalleryApiParser → 缩略图下载
 ```
 
+登录态也已验证：`favorites.php` 返回 `loggedIn=true`，`exhentai.org` 可访问（`accessible=true`）。
+
 输出示例（真实站点）：
 
 ```
 [1/4] HTML: https://e-hentai.org/
-      found gid=4403556 token=23a5b15d8f
+      found gid=4403860 token=7d3f278610
 [2/4] gdata
-      title=[Pixiv] ... | 04 [AI Generated]
-      category=1 pages=86
-      uploader=wy174 rating=1.13
-[3/4] thumbnail: https://ehgt.org/w/02/875/80994-754n8767.webp
-      saved spike-output/4403556.jpg (13742 bytes)
-[4/4] cookie check
-      skipped (set EHV_COOKIE or --cookie)
+      title=[Scallion flavor] ... [AI Generated]
+      category=1 pages=506
+      uploader=lemonapple215 rating=2.82
+[3/4] thumbnail: https://ehgt.org/w/02/875/97174-einyguza.webp
+      saved spike-output/4403860.jpg (11736 bytes)
+[4/4] login check
+      e-hentai favorites: HTTP 200, loggedIn=true, len=159639
+      exhentai home: HTTP 200, accessible=true, len=57486
 SPIKE OK
 ```
+
+> Cookie 仅通过进程环境变量 `EHV_COOKIE` 传入，未写入仓库任何文件；日志与报告中也不包含 Cookie 值。
 
 ## 环境
 
@@ -71,21 +76,22 @@ SPIKE OK
 | `gradle :core:compileJava --configure-on-demand` | BUILD SUCCESSFUL |
 | `gradle :core:test --configure-on-demand` | BUILD SUCCESSFUL |
 | `gradle :desktop:compileKotlin --configure-on-demand` | BUILD SUCCESSFUL |
-| `gradle :desktop:spikeCli` | `SPIKE OK` |
+| `gradle :desktop:spikeCli`（不带 Cookie） | `SPIKE OK` |
+| `gradle :desktop:spikeCli`（带 Cookie） | `loggedIn=true`、`accessible=true`，`EXIT=0` |
 | 三者合并回归（test + compileKotlin + spikeCli） | `BUILD SUCCESSFUL in 14s`，`EXIT=0` |
 
 ## 已知缺口
 
-1. **Cookie 登录未实测**：需要你的 `ipb_member_id` / `ipb_pass_hash` / `igneous`；CLI 已支持 `--cookie` 或 `EHV_COOKIE`，会请求 `favorites.php` 打印 HTTP 状态。
-2. **Android 构建未验证**：本机没有 Android SDK；`:app` 未编译。下一步装 SDK 或接入 CI 后再跑 `:app:assembleDebug`。
-3. **只迁移了纵向切片**：`client/parser`、`client/data` 全量迁移与 App 切换推迟到 Phase 1（原因：`Parcelable` + greenDAO 耦合）。
-4. **控制台中文乱码**：Windows 控制台 GBK 与 UTF-8 输出不一致，仅影响显示，不影响解析。
-5. **Compose 窗口未做人工视觉验证**：仅编译通过；Phase 0 可用 `gradle :desktop:run` 在本机打开窗口确认。
+1. **Android 侧暂不处理**：按你的决定，本阶段不安装 Android SDK、不验证 `:app` 构建；core 与 desktop 独立可用。
+2. **只迁移了纵向切片**：`client/parser`、`client/data` 全量迁移推迟到 Phase 1（原因：`Parcelable` + greenDAO 耦合）。
+3. **控制台中文乱码**：Windows 控制台 GBK 与 UTF-8 输出不一致，仅影响显示，不影响解析。
+4. **Compose 窗口未做人工视觉验证**：仅编译通过；可用 `gradle :desktop:run` 在本机打开窗口确认。
 
 ## 下一步（Phase 1 起点）
 
-- 安装 Android SDK（platform 35 + build-tools），恢复 `:app:assembleDebug` 基线。
-- `client/data` 去 `Parcelable`，Android 侧改用 `GlobalStuff` 句柄传参。
+- `client/data` 去 `Parcelable`（core 版本），Android 侧适配延后。
 - `Settings`/`CookieStore` 接口化；`AsyncTask/Handler` → `TaskRunner/Scheduler`。
 - 仓储接口 + 桌面 sqlite-jdbc 实现；导入 `eh.export.db`。
 - 全量迁移 `client/parser`，跑通现有解析测试（19 个）。
+- 桌面 Compose 壳：主窗口、侧栏、列表/详情（先用 gdata 数据驱动）。
+- 登录策略落地：Cookie 粘贴 + 表单；Cookie 存入平台 `CookieStore`。

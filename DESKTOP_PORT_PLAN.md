@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v1.1（Phase 0 进行中：模块骨架 / 平台接口 / 纵向切片 已完成）
+- 状态：v1.2（Phase 0 完成，Go；进入 Phase 1）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -319,8 +319,8 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [x] 纵向切片：`GalleryInfo`（去 Parcelable/DAO）+ `GalleryApiParser` + `ParserUtils` + `EhUtils` 迁入 core，单测通过。
 - [x] CLI：首页 HTML → 提取 `/g/gid/token` → `gdata` 解析 → 缩略图保存（`SPIKE OK`）。
 - [x] 目标机 Win11（26H2）上 JDK 21 / Gradle 9.6 / Compose 1.13 / Skia 编译通过。
-- [ ] Cookie 登录路径：代码已实现（`--cookie` / `EHV_COOKIE`），待用真实 Cookie 验证 `favorites.php`。
-- [ ] 结论评审：Go / No-Go。
+- [x] Cookie 登录路径：`favorites.php` 返回 `loggedIn=true`；`exhentai.org` 返回 `accessible=true`（Cookie 仅经环境变量传入）。
+- [x] 结论评审：**Go**（详见 `PHASE0_REPORT.md`）。
 
 > 范围调整（2026-12-14）：数据类与 `Parcelable`、`DownloadInfo`（greenDAO）耦合，整包迁移会让 Android 端无法编译。Phase 0 改为先做**纵向切片**验证网络/解析/图片链路；`client/parser/data` 的全量迁移与 App 切换放到 Phase 1，与去 Parcelable 改造一起做。
 > 环境说明：本机原本无 JDK/Android SDK。已用便携 JDK 21（`%LOCALAPPDATA%\ehviewer-build\jdk21`）与本地 Gradle 9.6 完成 core/desktop 构建；Android SDK 尚未安装，因此 `:app` 构建未在 Phase 0 验证。

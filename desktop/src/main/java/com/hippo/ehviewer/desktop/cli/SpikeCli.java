@@ -43,6 +43,9 @@ public final class SpikeCli {
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
     private static final Pattern GALLERY_LINK =
             Pattern.compile("^https?://[^/]+/g/(\\d+)/([0-9a-f]+)/?$", Pattern.CASE_INSENSITIVE);
+    private static final String UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36";
 
     public static void main(String[] args) throws Exception {
         String cookie = System.getenv("EHV_COOKIE");
@@ -117,12 +120,12 @@ public final class SpikeCli {
         Files.write(thumb, bytes);
         System.out.println("      saved " + thumb.toAbsolutePath() + " (" + bytes.length + " bytes)");
 
-        System.out.println("[4/4] cookie check");
+        System.out.println("[4/4] login check");
         if (cookie == null || cookie.isEmpty()) {
             System.out.println("      skipped (set EHV_COOKIE or --cookie)");
         } else {
-            int status = checkFavorites(client, cookie);
-            System.out.println("      favorites.php HTTP " + status);
+            System.out.println("      " + checkLogin(client, cookie));
+            System.out.println("      " + checkEx(client, cookie));
         }
 
         System.out.println("SPIKE OK");
@@ -186,13 +189,40 @@ public final class SpikeCli {
         }
     }
 
-    private static int checkFavorites(OkHttpClient client, String cookie) throws IOException {
+    private static String checkLogin(OkHttpClient client, String cookie) throws IOException {
         Request request = new Request.Builder()
                 .url("https://e-hentai.org/favorites.php")
+                .header("User-Agent", UA)
+                .header("Referer", "https://e-hentai.org/")
                 .header("Cookie", cookie)
                 .build();
         try (Response response = client.newCall(request).execute()) {
-            return response.code();
+            String body = response.body().string();
+            String finalUrl = response.request().url().toString();
+            // 登录成功：停留在 favorites.php，页面含收藏分类 favcat，且未跳到 bounce_login。
+            boolean loggedIn = finalUrl.contains("favorites.php")
+                    && body.contains("favcat")
+                    && !body.contains("bounce_login");
+            return "e-hentai favorites: HTTP " + response.code()
+                    + ", loggedIn=" + loggedIn
+                    + ", len=" + body.length()
+                    + (loggedIn ? "" : ", final=" + finalUrl);
+        }
+    }
+
+    private static String checkEx(OkHttpClient client, String cookie) throws IOException {
+        Request request = new Request.Builder()
+                .url("https://exhentai.org/")
+                .header("User-Agent", UA)
+                .header("Referer", "https://e-hentai.org/")
+                .header("Cookie", cookie)
+                .build();
+        try (Response response = client.newCall(request).execute()) {
+            String body = response.body().string();
+            boolean ok = response.code() == 200 && body.length() > 1000 && !body.contains("sadpanda");
+            return "exhentai home: HTTP " + response.code()
+                    + ", accessible=" + ok
+                    + ", len=" + body.length();
         }
     }
 
