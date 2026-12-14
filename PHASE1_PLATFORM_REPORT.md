@@ -1,5 +1,7 @@
 # Phase 1 平台化底座报告（Settings / Cookie / Storage / HTTP）
 
+> 阶段快照：本报告的测试数量为当时状态；后续新增仓储/导入/引擎测试，最新见 `PHASE1_REVIEW.md`。
+
 日期：2026-12-14
 对应方案：[DESKTOP_PORT_PLAN.md](DESKTOP_PORT_PLAN.md) 的 Phase 1“平台化底座”。
 

@@ -114,6 +114,13 @@ public class EhEngine {
         sEhFilter = EhFilter.getInstance();
     }
 
+    private static EhFilter filter() {
+        if (sEhFilter == null) {
+            sEhFilter = EhFilter.getInstance();
+        }
+        return sEhFilter;
+    }
+
     private static void doThrowException(Call call, int code, @Nullable Headers headers,
                                          @Nullable String body, Throwable e) throws Throwable {
         if (call.isCanceled()) {
@@ -211,7 +218,7 @@ public class EhEngine {
         if (filter) {
             for (int i = 0, n = list.size(); i < n; i++) {
                 GalleryInfo info = list.get(i);
-                if (!sEhFilter.filterTitle(info) || !sEhFilter.filterUploader(info)) {
+                if (!filter().filterTitle(info) || !filter().filterUploader(info)) {
                     list.remove(i);
                     i--;
                     n--;
@@ -234,7 +241,7 @@ public class EhEngine {
             }
         }
 
-        boolean needApi = (filter && sEhFilter.needTags() && !hasTags) ||
+        boolean needApi = (filter && filter().needTags() && !hasTags) ||
                 (CoreSettings.getShowGalleryPages() && !hasPages) ||
                 hasRated;
         if (needApi) {
@@ -246,7 +253,7 @@ public class EhEngine {
             for (int i = 0, n = list.size(); i < n; i++) {
                 GalleryInfo info = list.get(i);
                 // Thumbnail mode need filter uploader again
-                if (!sEhFilter.filterUploader(info) || !sEhFilter.filterTag(info) || !sEhFilter.filterTagNamespace(info)) {
+                if (!filter().filterUploader(info) || !filter().filterTag(info) || !filter().filterTagNamespace(info)) {
                     list.remove(i);
                     i--;
                     n--;

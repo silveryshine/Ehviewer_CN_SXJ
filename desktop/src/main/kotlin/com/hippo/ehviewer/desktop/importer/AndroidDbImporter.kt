@@ -195,7 +195,9 @@ class AndroidDbImporter(
     }
 
     private fun importQuickSearch(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
-        val existing = repositories.quickSearch().getAll().associateBy { quickSearchKey(it) }
+        val existing = repositories.quickSearch().getAll()
+            .associateBy { quickSearchKey(it) }
+            .toMutableMap()
         val rows = query(connection, "SELECT * FROM QUICK_SEARCH") { rs ->
             QuickSearch(null).apply {
                 name = rs.getString("NAME")
@@ -220,6 +222,7 @@ class AndroidDbImporter(
                 quickSearch.id = existingItem.id
             }
             repositories.quickSearch().upsert(quickSearch)
+            existing[key] = quickSearch
             result.quickSearch++
         }
     }

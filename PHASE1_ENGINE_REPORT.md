@@ -8,7 +8,7 @@
 **完成。** `EhEngine`、`EhClient`、`EhRequest`、`EhRequestBuilder`、`ChromeRequestBuilder` 已进入 core，Android 的 `AsyncTask` / `Context` / `EhApplication` 依赖全部去掉；剩余两个 parser（`EhHomeParser`、`MyTagLitParser`）也一并迁入。
 
 - parser 迁移进度 **25/25**；
-- core 40 个测试通过、desktop 11 个测试通过；
+- core 42 个测试通过、desktop 11 个测试通过；
 - CLI 用 core 客户端真实请求画廊详情成功（标题/页数/上传者/评分/标签全部解析）。
 
 ## 迁移内容
@@ -64,7 +64,7 @@ gradle :desktop:spikeCli --args="--detail-gid 4404342 --detail-token bc6b926900 
 
 | 任务 | 结果 |
 |---|---|
-| `:core:test` | 40 个通过 |
+| `:core:test` | 42 个通过 |
 | `:desktop:test` | 11 个通过 |
 | `:desktop:spikeCli` 详情 | 成功 |
 

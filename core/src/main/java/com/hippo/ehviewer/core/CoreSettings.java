@@ -12,6 +12,8 @@ public final class CoreSettings {
     public static final String KEY_SHOW_TAG_TRANSLATIONS = "show_tag_translations";
     public static final String KEY_THUMB_RESOLUTION = "thumb_resolution";
     public static final String KEY_GALLERY_SITE = "gallery_site";
+    public static final String KEY_SHOW_GALLERY_PAGES = "show_gallery_pages";
+    public static final String KEY_SAVE_PARSE_ERROR_BODY = "save_parse_error_body";
 
     private static final boolean DEFAULT_FIX_THUMB_URL = false;
     private static final boolean DEFAULT_SHOW_TAG_TRANSLATIONS = true;
@@ -108,19 +110,31 @@ public final class CoreSettings {
     }
 
     public static boolean getShowGalleryPages() {
-        return showGalleryPages;
+        KeyValueStore s = store;
+        return s == null ? showGalleryPages : s.getBoolean(KEY_SHOW_GALLERY_PAGES, false);
     }
 
     public static void setShowGalleryPages(boolean value) {
-        showGalleryPages = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_SHOW_GALLERY_PAGES, value);
+        } else {
+            showGalleryPages = value;
+        }
     }
 
     public static boolean getSaveParseErrorBody() {
-        return saveParseErrorBody;
+        KeyValueStore s = store;
+        return s == null ? saveParseErrorBody : s.getBoolean(KEY_SAVE_PARSE_ERROR_BODY, false);
     }
 
     public static void setSaveParseErrorBody(boolean value) {
-        saveParseErrorBody = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_SAVE_PARSE_ERROR_BODY, value);
+        } else {
+            saveParseErrorBody = value;
+        }
     }
 
     public static void setEventPaneListener(EventPaneListener listener) {

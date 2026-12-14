@@ -1,5 +1,7 @@
 # Phase 1 进展报告（第一块：数据模型去 Parcelable + 全量 parser 迁移）
 
+> 阶段快照：本报告记录当时的 22/29 状态；后续已完成 25/25 parser 与 EhEngine/EhClient 迁移，最新状态见 `PHASE1_ENGINE_REPORT.md` 与 `PHASE1_REVIEW.md`。
+
 日期：2026-12-14
 对应方案：[DESKTOP_PORT_PLAN.md](DESKTOP_PORT_PLAN.md) 的 Phase 1 前半段。
 

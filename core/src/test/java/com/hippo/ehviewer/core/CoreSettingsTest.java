@@ -95,5 +95,12 @@ public class CoreSettingsTest {
         assertFalse(CoreSettings.getShowTagTranslations());
         assertEquals(2, CoreSettings.getThumbResolution());
         assertEquals(1, CoreSettings.getGallerySite());
+
+        CoreSettings.setShowGalleryPages(true);
+        CoreSettings.setSaveParseErrorBody(true);
+        assertTrue(store.getBoolean(CoreSettings.KEY_SHOW_GALLERY_PAGES, false));
+        assertTrue(store.getBoolean(CoreSettings.KEY_SAVE_PARSE_ERROR_BODY, false));
+        assertTrue(CoreSettings.getShowGalleryPages());
+        assertTrue(CoreSettings.getSaveParseErrorBody());
     }
 }
