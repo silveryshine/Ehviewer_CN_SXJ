@@ -12,6 +12,8 @@ public interface Repositories {
 
     FilterRepository filters();
 
+    QuickSearchRepository quickSearch();
+
     BookmarkRepository bookmarks();
 
     TagCacheRepository tagCache();

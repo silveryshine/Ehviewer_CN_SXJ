@@ -50,6 +50,13 @@ class AndroidDbImporterTest {
                 s.executeUpdate("INSERT INTO FILTER VALUES (1,0,'blocked',1)")
 
                 s.executeUpdate(
+                    "CREATE TABLE QUICK_SEARCH (_id INTEGER PRIMARY KEY, NAME TEXT, MODE INTEGER NOT NULL, " +
+                        "CATEGORY INTEGER NOT NULL, KEYWORD TEXT, ADVANCE_SEARCH INTEGER NOT NULL, " +
+                        "MIN_RATING INTEGER NOT NULL, PAGE_FROM INTEGER NOT NULL, PAGE_TO INTEGER NOT NULL, TIME INTEGER NOT NULL)"
+                )
+                s.executeUpdate("INSERT INTO QUICK_SEARCH VALUES (1,'q',2,4,'artist:someone',3,2,10,20,600)")
+
+                s.executeUpdate(
                     "CREATE TABLE Black_List (_id INTEGER PRIMARY KEY AUTOINCREMENT, BADGAYNAME TEXT, REASON TEXT, " +
                         "ANGRYWITH TEXT, ADD_TIME TEXT, MODE INTEGER)"
                 )
@@ -115,6 +122,7 @@ class AndroidDbImporterTest {
             assertEquals(1, result.favorites)
             assertEquals(1, result.bookmarks)
             assertEquals(1, result.tags)
+            assertEquals(1, result.quickSearch)
 
             assertTrue(repositories.blackList().contains("bad"))
             assertTrue(repositories.localFavorites().contains(1L))

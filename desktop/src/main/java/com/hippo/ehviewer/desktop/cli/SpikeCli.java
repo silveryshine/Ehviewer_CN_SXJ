@@ -102,6 +102,7 @@ public final class SpikeCli {
                     + " favorites=" + result.favorites
                     + " bookmarks=" + result.bookmarks
                     + " tags=" + result.tags
+                    + " quickSearch=" + result.quickSearch
                     + " skipped=" + result.skipped
                     + " total=" + result.totalImported());
             System.out.println("[import] backup=" + result.backupPath);

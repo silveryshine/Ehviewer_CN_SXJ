@@ -14,6 +14,7 @@ public class AndroidImportResult {
     public int favorites;
     public int bookmarks;
     public int tags;
+    public int quickSearch;
 
     public int skipped;
 
@@ -22,6 +23,6 @@ public class AndroidImportResult {
 
     public int totalImported() {
         return downloads + labels + dirnames + history + filters
-                + blackList + favorites + bookmarks + tags;
+                + blackList + favorites + bookmarks + tags + quickSearch;
     }
 }

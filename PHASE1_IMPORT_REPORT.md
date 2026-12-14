@@ -50,6 +50,7 @@ gradle :desktop:spikeCli --args="--import-db ... --import-policy file"
 | `LOCAL_FAVORITES` | `FavoriteRepository` |
 | `BOOKMARKS` | `BookmarkRepository` |
 | `Gallery_Tags` | `TagCacheRepository` |
+| `QUICK_SEARCH` | `QuickSearchRepository`（后续补充，见 [PHASE1_URL_REPORT.md](PHASE1_URL_REPORT.md)） |
 
 字段按 Android greenDAO 实际列名读取（如 `TITLE_JPN`、`SIMPLE_LANGUAGE`、`ARCHIVE_URI`、`BADGAYNAME`）。
 
@@ -81,7 +82,7 @@ gradle :desktop:spikeCli --args="--import-db ... --import-policy file"
 
 ## 已知限制
 
-1. `QUICK_SEARCH` 未导入（core 还没有 QuickSearch 模型，等 `ListUrlBuilder` 迁移时一起做）。
+1. `QUICK_SEARCH` 已在后续的 `ListUrlBuilder` 迁移中补齐（见 [PHASE1_URL_REPORT.md](PHASE1_URL_REPORT.md)），本报告编写时尚未包含。
 2. `Gallery_Tags` 的 `CREATE_TIME` / `UPDATE_TIME` 未保留（当前模型没有这两个字段）。
 3. 冲突判断对历史/书签等使用内存集合，数据量大时首次导入会全量加载；个人数据规模可接受。
 4. 备份文件不会自动清理，需要手动删。
@@ -89,7 +90,7 @@ gradle :desktop:spikeCli --args="--import-db ... --import-policy file"
 
 ## 下一步
 
-1. `ListUrlBuilder`/`QuickSearch` 进 core，补 `GalleryListUrlParser` 和 QUICK_SEARCH 导入。
+1. `EhEngine`/`EhClient` 去 `AsyncTask`/`Context`，桌面接入完整客户端。
 2. 标签同步接回 `TagCacheRepository`。
 3. 下载引擎消费 `DownloadRepository`。
 4. Compose 主窗口与“导入数据”设置项。

@@ -7,6 +7,7 @@ import com.hippo.ehviewer.core.repo.DownloadRepository
 import com.hippo.ehviewer.core.repo.FavoriteRepository
 import com.hippo.ehviewer.core.repo.FilterRepository
 import com.hippo.ehviewer.core.repo.HistoryRepository
+import com.hippo.ehviewer.core.repo.QuickSearchRepository
 import com.hippo.ehviewer.core.repo.Repositories
 import com.hippo.ehviewer.core.repo.TagCacheRepository
 import com.hippo.ehviewer.dao.BlackList
@@ -17,6 +18,7 @@ import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import com.hippo.ehviewer.dao.QuickSearch
 import java.io.Closeable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -46,6 +48,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS black_list (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE INDEX IF NOT EXISTS idx_black_list_name ON black_list(name)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS filters (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS quick_search (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS local_favorites (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS bookmarks (gid INTEGER, page INTEGER, time INTEGER, data TEXT NOT NULL, PRIMARY KEY (gid, page))")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS gallery_tags (gid INTEGER PRIMARY KEY, data TEXT NOT NULL)")
@@ -57,6 +60,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
     override fun blackList(): BlackListRepository = BlackListRepo()
     override fun localFavorites(): FavoriteRepository = FavoriteRepo()
     override fun filters(): FilterRepository = FilterRepo()
+    override fun quickSearch(): QuickSearchRepository = QuickSearchRepo()
     override fun bookmarks(): BookmarkRepository = BookmarkRepo()
     override fun tagCache(): TagCacheRepository = TagCacheRepo()
 
@@ -255,8 +259,25 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun delete(id: Long) = execute("DELETE FROM filters WHERE id = ?", id)
     }
 
-    private inner class BookmarkRepo : BookmarkRepository {
-        override fun getAll(): List<BookmarkInfo> =
+    private inner class QuickSearchRepo : QuickSearchRepository {
+        override fun getAll(): List<QuickSearch> =
+            queryAll("SELECT data FROM quick_search ORDER BY id ASC", QuickSearch::class.java)
+
+        override fun upsert(quickSearch: QuickSearch) {
+            if (quickSearch.id == null) {
+                quickSearch.id = insertReturningId(
+                    "INSERT INTO quick_search(data) VALUES(?)", JSON.toJSONString(quickSearch)
+                )
+            } else {
+                execute("UPDATE quick_search SET data = ? WHERE id = ?",
+                    JSON.toJSONString(quickSearch), quickSearch.id)
+            }
+        }
+
+        override fun delete(id: Long) = execute("DELETE FROM quick_search WHERE id = ?", id)
+    }
+
+    private inner class BookmarkRepo : BookmarkRepository {        override fun getAll(): List<BookmarkInfo> =
             queryAll("SELECT data FROM bookmarks ORDER BY time DESC", BookmarkInfo::class.java)
 
         override fun upsert(info: BookmarkInfo) {

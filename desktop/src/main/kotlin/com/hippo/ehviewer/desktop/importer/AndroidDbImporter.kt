@@ -9,6 +9,7 @@ import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import java.nio.file.Files
 import java.nio.file.Path
@@ -53,6 +54,7 @@ class AndroidDbImporter(
                 if (tableExists(conn, "DOWNLOAD_DIRNAME")) importDirnames(conn, policy, result)
                 if (tableExists(conn, "HISTORY")) importHistory(conn, policy, result)
                 if (tableExists(conn, "FILTER")) importFilters(conn, policy, result)
+                if (tableExists(conn, "QUICK_SEARCH")) importQuickSearch(conn, policy, result)
                 if (tableExists(conn, "Black_List")) importBlackList(conn, policy, result)
                 if (tableExists(conn, "LOCAL_FAVORITES")) importFavorites(conn, policy, result)
                 if (tableExists(conn, "BOOKMARKS")) importBookmarks(conn, policy, result)
@@ -191,6 +193,39 @@ class AndroidDbImporter(
             result.filters++
         }
     }
+
+    private fun importQuickSearch(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
+        val existing = repositories.quickSearch().getAll().associateBy { quickSearchKey(it) }
+        val rows = query(connection, "SELECT * FROM QUICK_SEARCH") { rs ->
+            QuickSearch(null).apply {
+                name = rs.getString("NAME")
+                mode = rs.getInt("MODE")
+                category = rs.getInt("CATEGORY")
+                keyword = rs.getString("KEYWORD")
+                advanceSearch = rs.getInt("ADVANCE_SEARCH")
+                minRating = rs.getInt("MIN_RATING")
+                pageFrom = rs.getInt("PAGE_FROM")
+                pageTo = rs.getInt("PAGE_TO")
+                time = rs.getLong("TIME")
+            }
+        }
+        for (quickSearch in rows) {
+            val key = quickSearchKey(quickSearch)
+            val existingItem = existing[key]
+            if (existingItem != null) {
+                if (policy == ConflictPolicy.DESKTOP_WINS) {
+                    result.skipped++
+                    continue
+                }
+                quickSearch.id = existingItem.id
+            }
+            repositories.quickSearch().upsert(quickSearch)
+            result.quickSearch++
+        }
+    }
+
+    private fun quickSearchKey(quickSearch: QuickSearch): String =
+        "${quickSearch.mode}|${quickSearch.category}|${quickSearch.keyword}|${quickSearch.advanceSearch}"
 
     private fun importBlackList(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
         val rows = query(connection, "SELECT * FROM Black_List") { rs ->

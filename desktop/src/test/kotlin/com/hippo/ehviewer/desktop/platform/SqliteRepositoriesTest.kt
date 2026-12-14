@@ -8,6 +8,7 @@ import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import com.hippo.ehviewer.dao.QuickSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -95,6 +96,32 @@ class SqliteRepositoriesTest {
             assertFalse(blackList.contains("someone-else"))
             blackList.remove(item.id!!)
             assertFalse(blackList.contains("bad-uploader"))
+        } finally {
+            repos.close()
+        }
+    }
+
+    @Test
+    fun quickSearchCrud() {
+        val (repos, _) = open()
+        try {
+            val quickSearch = repos.quickSearch()
+            val item = QuickSearch(null).apply {
+                name = "artist search"
+                mode = 2
+                category = 4
+                keyword = "artist:someone"
+                advanceSearch = 3
+                minRating = 2
+                pageFrom = 10
+                pageTo = 20
+                time = 500L
+            }
+            quickSearch.upsert(item)
+            assertEquals(1, quickSearch.getAll().size)
+            assertEquals("artist:someone", quickSearch.getAll().first().keyword)
+            quickSearch.delete(item.id!!)
+            assertTrue(quickSearch.getAll().isEmpty())
         } finally {
             repos.close()
         }
