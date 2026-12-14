@@ -14,6 +14,9 @@ gradle/wrapper/gradle-wrapper.properties
 /app/.cxx/
 /Commend.md
 /.kotlin/
+/spike-output/
+/core/build/
+/desktop/build/
 /download/00000006.gif
 open_source_licenses.html
 /.vscode/settings.json

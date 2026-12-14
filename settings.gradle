@@ -1,14 +1,20 @@
 pluginManagement {
     repositories {
-        gradlePluginPortal()
-        google()
+        // 国内网络下 Plugin Portal / Central 经常超时，优先走阿里云镜像，官方仓库兜底。
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
         mavenCentral()
+        google()
+        gradlePluginPortal()
     }
 
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
         google()
         mavenCentral()
         maven { url "https://jitpack.io" }
@@ -16,3 +22,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ehviewer"
 include ':app', ':daogenerator'
+include ':core'
+include ':desktop'

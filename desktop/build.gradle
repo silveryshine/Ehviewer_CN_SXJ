@@ -1,0 +1,44 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.compose'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+dependencies {
+    implementation project(':core')
+    implementation compose.desktop.currentOs
+    implementation compose.material3
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.9.0'
+}
+
+compose.desktop {
+    application {
+        mainClass = 'com.hippo.ehviewer.desktop.MainKt'
+        nativeDistributions {
+            targetFormats(TargetFormat.Msi)
+            packageName = 'EhViewer'
+            packageVersion = '0.1.0'
+            description = 'EhViewer desktop'
+            vendor = 'personal-use'
+        }
+    }
+}
+
+// Phase 0 spike: 用真实 core 代码走通“Cookie/匿名 → 列表 → 详情 → 图片”。
+// 后续会替换为正式的 headless CLI。
+tasks.register('spikeCli', JavaExec) {
+    group = 'verification'
+    description = 'Run the Phase 0 network/parse spike CLI'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.hippo.ehviewer.desktop.cli.SpikeCli'
+    workingDir = rootProject.projectDir
+    // Windows 下使用 WinINET 系统代理；避免 IPv6 黑洞导致连接超时。
+    systemProperty 'java.net.useSystemProxies', 'true'
+    systemProperty 'java.net.preferIPv4Stack', 'true'
+}
