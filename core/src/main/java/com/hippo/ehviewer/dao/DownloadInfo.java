@@ -1,0 +1,37 @@
+package com.hippo.ehviewer.dao;
+
+import com.hippo.ehviewer.client.data.GalleryInfo;
+
+/**
+ * 下载记录（去 greenDAO 的 core 版本）。
+ */
+public class DownloadInfo extends GalleryInfo {
+
+    public static final int STATE_INVALID = -1;
+    public static final int STATE_NONE = 0;
+    public static final int STATE_WAIT = 1;
+    public static final int STATE_DOWNLOAD = 2;
+    public static final int STATE_FINISH = 3;
+    public static final int STATE_FAILED = 4;
+    public static final int STATE_UPDATE = 5;
+    public static final int GOTO_NEW = 6;
+
+    public int state;
+    public int legacy;
+    public long time;
+    public String label;
+    public String archiveUri;
+    public long speed;
+    public long remaining;
+    public int finished;
+    public int downloaded;
+    public int total;
+    public long fileSize = -1;
+
+    public DownloadInfo() {
+    }
+
+    public DownloadInfo(long gid) {
+        this.gid = gid;
+    }
+}

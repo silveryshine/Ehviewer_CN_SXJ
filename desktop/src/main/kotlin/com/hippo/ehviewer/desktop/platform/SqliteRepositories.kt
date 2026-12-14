@@ -1,0 +1,262 @@
+package com.hippo.ehviewer.desktop.platform
+
+import com.alibaba.fastjson.JSON
+import com.hippo.ehviewer.core.repo.BlackListRepository
+import com.hippo.ehviewer.core.repo.BookmarkRepository
+import com.hippo.ehviewer.core.repo.DownloadRepository
+import com.hippo.ehviewer.core.repo.FavoriteRepository
+import com.hippo.ehviewer.core.repo.FilterRepository
+import com.hippo.ehviewer.core.repo.HistoryRepository
+import com.hippo.ehviewer.core.repo.Repositories
+import com.hippo.ehviewer.core.repo.TagCacheRepository
+import com.hippo.ehviewer.dao.BlackList
+import com.hippo.ehviewer.dao.BookmarkInfo
+import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.DownloadLabel
+import com.hippo.ehviewer.dao.Filter
+import com.hippo.ehviewer.dao.GalleryTags
+import com.hippo.ehviewer.dao.HistoryInfo
+import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import java.io.Closeable
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.Statement
+
+/**
+ * 桌面端仓储实现：单文件 SQLite。
+ * 实体以 JSON 存在 data 列，gid/name/time 作为索引列；Android 导出库的导入会单独做字段映射。
+ */
+class SqliteRepositories(file: Path) : Repositories, Closeable {
+
+    private val connection: Connection
+    private val lock = Any()
+
+    init {
+        file.parent?.let { Files.createDirectories(it) }
+        Class.forName("org.sqlite.JDBC")
+        connection = DriverManager.getConnection("jdbc:sqlite:$file")
+        connection.createStatement().use { statement ->
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS downloads (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS download_labels (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT UNIQUE, time INTEGER, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS download_dirname (gid INTEGER PRIMARY KEY, dirname TEXT)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS history (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS black_list (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE INDEX IF NOT EXISTS idx_black_list_name ON black_list(name)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS filters (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS local_favorites (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS bookmarks (gid INTEGER, page INTEGER, time INTEGER, data TEXT NOT NULL, PRIMARY KEY (gid, page))")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS gallery_tags (gid INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+        }
+    }
+
+    override fun downloads(): DownloadRepository = DownloadRepo()
+    override fun history(): HistoryRepository = HistoryRepo()
+    override fun blackList(): BlackListRepository = BlackListRepo()
+    override fun localFavorites(): FavoriteRepository = FavoriteRepo()
+    override fun filters(): FilterRepository = FilterRepo()
+    override fun bookmarks(): BookmarkRepository = BookmarkRepo()
+    override fun tagCache(): TagCacheRepository = TagCacheRepo()
+
+    override fun close() {
+        synchronized(lock) { connection.close() }
+    }
+
+    private fun <T> queryAll(sql: String, type: Class<T>): List<T> = synchronized(lock) {
+        val result = ArrayList<T>()
+        connection.prepareStatement(sql).use { ps ->
+            ps.executeQuery().use { rs ->
+                while (rs.next()) {
+                    result.add(JSON.parseObject(rs.getString(1), type))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun <T> queryOne(sql: String, param: Any, type: Class<T>): T? = synchronized(lock) {
+        connection.prepareStatement(sql).use { ps ->
+            ps.setObject(1, param)
+            ps.executeQuery().use { rs ->
+                if (rs.next()) JSON.parseObject(rs.getString(1), type) else null
+            }
+        }
+    }
+
+    private fun execute(sql: String, vararg params: Any?) {
+        synchronized(lock) {
+            connection.prepareStatement(sql).use { ps ->
+                params.forEachIndexed { index, value -> ps.setObject(index + 1, value) }
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    private fun insertReturningId(sql: String, vararg params: Any?): Long = synchronized(lock) {
+        connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS).use { ps ->
+            params.forEachIndexed { index, value -> ps.setObject(index + 1, value) }
+            ps.executeUpdate()
+            ps.generatedKeys.use { keys -> if (keys.next()) keys.getLong(1) else -1L }
+        }
+    }
+
+    private inner class DownloadRepo : DownloadRepository {
+        override fun getAll(): List<DownloadInfo> =
+            queryAll("SELECT data FROM downloads ORDER BY time DESC, gid DESC", DownloadInfo::class.java)
+
+        override fun get(gid: Long): DownloadInfo? =
+            queryOne("SELECT data FROM downloads WHERE gid = ?", gid, DownloadInfo::class.java)
+
+        override fun upsert(info: DownloadInfo) {
+            execute(
+                "INSERT INTO downloads(gid, time, data) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data",
+                info.gid, info.time, JSON.toJSONString(info)
+            )
+        }
+
+        override fun delete(gid: Long) = execute("DELETE FROM downloads WHERE gid = ?", gid)
+
+        override fun getLabels(): List<DownloadLabel> =
+            queryAll("SELECT data FROM download_labels ORDER BY time ASC, id ASC", DownloadLabel::class.java)
+
+        override fun upsertLabel(label: DownloadLabel) {
+            execute(
+                "INSERT INTO download_labels(label, time, data) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(label) DO UPDATE SET time = excluded.time, data = excluded.data",
+                label.label, label.time, JSON.toJSONString(label)
+            )
+        }
+
+        override fun deleteLabel(label: String) = execute("DELETE FROM download_labels WHERE label = ?", label)
+
+        override fun getDirname(gid: Long): String? = synchronized(lock) {
+            connection.prepareStatement("SELECT dirname FROM download_dirname WHERE gid = ?").use { ps ->
+                ps.setLong(1, gid)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+        }
+
+        override fun putDirname(gid: Long, dirname: String) {
+            execute(
+                "INSERT INTO download_dirname(gid, dirname) VALUES(?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET dirname = excluded.dirname",
+                gid, dirname
+            )
+        }
+    }
+
+    private inner class HistoryRepo : HistoryRepository {
+        override fun getAll(): List<HistoryInfo> =
+            queryAll("SELECT data FROM history ORDER BY time DESC", HistoryInfo::class.java)
+
+        override fun upsert(info: HistoryInfo) {
+            execute(
+                "INSERT INTO history(gid, time, data) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data",
+                info.gid, info.time, JSON.toJSONString(info)
+            )
+        }
+
+        override fun delete(gid: Long) = execute("DELETE FROM history WHERE gid = ?", gid)
+
+        override fun clear() = execute("DELETE FROM history")
+    }
+
+    private inner class BlackListRepo : BlackListRepository {
+        override fun getAll(): List<BlackList> =
+            queryAll("SELECT data FROM black_list ORDER BY id ASC", BlackList::class.java)
+
+        override fun contains(uploader: String): Boolean = synchronized(lock) {
+            connection.prepareStatement("SELECT 1 FROM black_list WHERE name = ? LIMIT 1").use { ps ->
+                ps.setString(1, uploader)
+                ps.executeQuery().use { rs -> rs.next() }
+            }
+        }
+
+        override fun add(item: BlackList) {
+            if (item.id == null) {
+                item.id = insertReturningId(
+                    "INSERT INTO black_list(name, data) VALUES(?, ?)",
+                    item.badgayname, JSON.toJSONString(item)
+                )
+            } else {
+                execute("UPDATE black_list SET name = ?, data = ? WHERE id = ?",
+                    item.badgayname, JSON.toJSONString(item), item.id)
+            }
+        }
+
+        override fun remove(id: Long) = execute("DELETE FROM black_list WHERE id = ?", id)
+    }
+
+    private inner class FavoriteRepo : FavoriteRepository {
+        override fun getAll(): List<LocalFavoriteInfo> =
+            queryAll("SELECT data FROM local_favorites ORDER BY time DESC", LocalFavoriteInfo::class.java)
+
+        override fun contains(gid: Long): Boolean = synchronized(lock) {
+            connection.prepareStatement("SELECT 1 FROM local_favorites WHERE gid = ? LIMIT 1").use { ps ->
+                ps.setLong(1, gid)
+                ps.executeQuery().use { rs -> rs.next() }
+            }
+        }
+
+        override fun add(info: LocalFavoriteInfo) {
+            execute(
+                "INSERT INTO local_favorites(gid, time, data) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data",
+                info.gid, info.time, JSON.toJSONString(info)
+            )
+        }
+
+        override fun remove(gid: Long) = execute("DELETE FROM local_favorites WHERE gid = ?", gid)
+
+        override fun clear() = execute("DELETE FROM local_favorites")
+    }
+
+    private inner class FilterRepo : FilterRepository {
+        override fun getAll(): List<Filter> =
+            queryAll("SELECT data FROM filters ORDER BY id ASC", Filter::class.java)
+
+        override fun upsert(filter: Filter) {
+            if (filter.id == null) {
+                filter.id = insertReturningId("INSERT INTO filters(data) VALUES(?)", JSON.toJSONString(filter))
+            } else {
+                execute("UPDATE filters SET data = ? WHERE id = ?", JSON.toJSONString(filter), filter.id)
+            }
+        }
+
+        override fun delete(id: Long) = execute("DELETE FROM filters WHERE id = ?", id)
+    }
+
+    private inner class BookmarkRepo : BookmarkRepository {
+        override fun getAll(): List<BookmarkInfo> =
+            queryAll("SELECT data FROM bookmarks ORDER BY time DESC", BookmarkInfo::class.java)
+
+        override fun upsert(info: BookmarkInfo) {
+            execute(
+                "INSERT INTO bookmarks(gid, page, time, data) VALUES(?, ?, ?, ?) " +
+                    "ON CONFLICT(gid, page) DO UPDATE SET time = excluded.time, data = excluded.data",
+                info.gid, info.page, info.time, JSON.toJSONString(info)
+            )
+        }
+
+        override fun delete(gid: Long, page: Int) =
+            execute("DELETE FROM bookmarks WHERE gid = ? AND page = ?", gid, page)
+    }
+
+    private inner class TagCacheRepo : TagCacheRepository {
+        override fun get(gid: Long): GalleryTags? =
+            queryOne("SELECT data FROM gallery_tags WHERE gid = ?", gid, GalleryTags::class.java)
+
+        override fun put(tags: GalleryTags) {
+            execute(
+                "INSERT INTO gallery_tags(gid, data) VALUES(?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET data = excluded.data",
+                tags.gid, JSON.toJSONString(tags)
+            )
+        }
+
+        override fun delete(gid: Long) = execute("DELETE FROM gallery_tags WHERE gid = ?", gid)
+    }
+}

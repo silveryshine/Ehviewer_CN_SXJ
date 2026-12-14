@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.core;
 
 import com.hippo.ehviewer.core.platform.Platform;
+import com.hippo.ehviewer.core.repo.Repositories;
 
 import java.util.concurrent.Executor;
 
@@ -37,6 +38,10 @@ public final class AppContext {
 
     public Platform platform() {
         return platform;
+    }
+
+    public Repositories repositories() {
+        return platform.repositories();
     }
 
     public Executor io() {

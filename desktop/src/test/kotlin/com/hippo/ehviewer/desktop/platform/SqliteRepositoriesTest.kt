@@ -1,0 +1,140 @@
+package com.hippo.ehviewer.desktop.platform
+
+import com.hippo.ehviewer.dao.BlackList
+import com.hippo.ehviewer.dao.BookmarkInfo
+import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.DownloadLabel
+import com.hippo.ehviewer.dao.Filter
+import com.hippo.ehviewer.dao.GalleryTags
+import com.hippo.ehviewer.dao.HistoryInfo
+import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+class SqliteRepositoriesTest {
+
+    private fun open(): Pair<SqliteRepositories, java.nio.file.Path> {
+        val file = Files.createTempFile("ehviewer-repo", ".db")
+        return SqliteRepositories(file) to file
+    }
+
+    @Test
+    fun downloadRecordsLabelsAndDirnames() {
+        val (repos, _) = open()
+        try {
+            val downloads = repos.downloads()
+            val info = DownloadInfo(42L).apply {
+                token = "abcdef1234"
+                title = "Test gallery"
+                state = DownloadInfo.STATE_FINISH
+                time = 1000L
+                label = "default"
+                total = 12
+                finished = 12
+            }
+            downloads.upsert(info)
+
+            val loaded = downloads.get(42L)
+            assertNotNull(loaded)
+            assertEquals("Test gallery", loaded!!.title)
+            assertEquals(DownloadInfo.STATE_FINISH, loaded.state)
+            assertEquals(1, downloads.getAll().size)
+
+            downloads.upsert(info.apply { title = "Updated" })
+            assertEquals("Updated", downloads.get(42L)!!.title)
+
+            downloads.upsertLabel(DownloadLabel("wanted", 1L))
+            assertEquals(1, downloads.getLabels().size)
+            downloads.deleteLabel("wanted")
+            assertTrue(downloads.getLabels().isEmpty())
+
+            downloads.putDirname(42L, "42-Test gallery")
+            assertEquals("42-Test gallery", downloads.getDirname(42L))
+
+            downloads.delete(42L)
+            assertNull(downloads.get(42L))
+        } finally {
+            repos.close()
+        }
+    }
+
+    @Test
+    fun historyFiltersAndBlackList() {
+        val (repos, _) = open()
+        try {
+            val history = repos.history()
+            history.upsert(HistoryInfo(7L).apply {
+                title = "History item"
+                mode = 1
+                time = 2000L
+            })
+            assertEquals(1, history.getAll().size)
+            history.delete(7L)
+            assertTrue(history.getAll().isEmpty())
+
+            val filters = repos.filters()
+            val filter = Filter(0, "blocked")
+            filters.upsert(filter)
+            assertEquals(1, filters.getAll().size)
+            filters.delete(filter.id!!)
+            assertTrue(filters.getAll().isEmpty())
+
+            val blackList = repos.blackList()
+            val item = BlackList("bad-uploader").apply {
+                reason = "spam"
+                add_time = "2026-01-01"
+                mode = 1
+            }
+            blackList.add(item)
+            assertTrue(blackList.contains("bad-uploader"))
+            assertFalse(blackList.contains("someone-else"))
+            blackList.remove(item.id!!)
+            assertFalse(blackList.contains("bad-uploader"))
+        } finally {
+            repos.close()
+        }
+    }
+
+    @Test
+    fun localFavoritesBookmarksAndTagCache() {
+        val (repos, _) = open()
+        try {
+            val favorites = repos.localFavorites()
+            favorites.add(LocalFavoriteInfo(99L).apply {
+                title = "Favorite"
+                time = 3000L
+            })
+            assertTrue(favorites.contains(99L))
+            assertEquals(1, favorites.getAll().size)
+            favorites.remove(99L)
+            assertFalse(favorites.contains(99L))
+
+            val bookmarks = repos.bookmarks()
+            bookmarks.upsert(BookmarkInfo().apply {
+                gid = 55L
+                page = 3
+                time = 4000L
+            })
+            assertEquals(1, bookmarks.getAll().size)
+            bookmarks.delete(55L, 3)
+            assertTrue(bookmarks.getAll().isEmpty())
+
+            val tags = repos.tagCache()
+            tags.put(GalleryTags().apply {
+                gid = 55L
+                rows = "language:chinese"
+                artist = "someone"
+            })
+            assertEquals("someone", tags.get(55L)!!.artist)
+            tags.delete(55L)
+            assertNull(tags.get(55L))
+        } finally {
+            repos.close()
+        }
+    }
+}

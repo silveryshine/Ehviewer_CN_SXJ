@@ -12,6 +12,7 @@ import com.hippo.ehviewer.core.platform.Platform
 import com.hippo.ehviewer.core.platform.Scheduler
 import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.Telemetry
+import com.hippo.ehviewer.core.repo.Repositories
 import org.slf4j.LoggerFactory
 import java.io.Closeable
 import java.nio.file.Path
@@ -30,6 +31,7 @@ class DesktopPlatform(
 
     private val settingsStore = PropertiesKeyValueStore(configDirectory.resolve("settings.properties"))
     private val cookieStore = SqliteCookieStore(configDirectory.resolve("cookies.db"))
+    private val repositories = SqliteRepositories(configDirectory.resolve("ehviewer.db"))
     private val httpEngine = DesktopHttpEngine(OkHttpCookieJar(cookieStore))
     private val storageImpl = NioStorage(downloadDirectory)
     private val imageSupport = SkiaImageSupport()
@@ -49,6 +51,8 @@ class DesktopPlatform(
 
     override fun storage(): Storage = storageImpl
 
+    override fun repositories(): Repositories = repositories
+
     override fun imageProbe(): ImageProbe = imageSupport
 
     override fun imageDecoder(): ImageDecoder = imageSupport
@@ -64,6 +68,7 @@ class DesktopPlatform(
     override fun close() {
         schedulerImpl.shutdown()
         cookieStore.close()
+        repositories.close()
         (executor as? java.util.concurrent.ExecutorService)?.shutdownNow()
     }
 

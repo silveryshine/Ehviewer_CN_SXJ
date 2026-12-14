@@ -2,6 +2,7 @@ package com.hippo.ehviewer.desktop
 
 import com.hippo.ehviewer.core.AppContext
 import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.core.repo.CoreRepositories
 import com.hippo.ehviewer.desktop.platform.DesktopPlatform
 import java.nio.file.Files
 import java.nio.file.Path
@@ -36,6 +37,7 @@ object DesktopBootstrap {
 
         val created = DesktopPlatform(configRoot, downloadRoot)
         CoreSettings.init(created.settings())
+        CoreRepositories.init(created.repositories())
         AppContext.init(created, created.executor)
         platform = created
         return created

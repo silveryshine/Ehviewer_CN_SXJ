@@ -25,6 +25,7 @@ import com.hippo.ehviewer.client.EhUtils;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.data.GalleryTagGroup;
 import com.hippo.ehviewer.client.exception.ParseException;
+import com.hippo.ehviewer.core.repo.CoreRepositories;
 import com.hippo.ehviewer.core.util.ExceptionUtils;
 import com.hippo.ehviewer.core.util.JsoupUtils;
 import com.hippo.lib.yorozuya.NumberUtils;
@@ -399,7 +400,7 @@ public class GalleryListParser {
             gi.favoriteSlot = parseFavoriteSlot(posted.attr("style"));
         }
         if (gi.favoriteSlot == -2) {
-            gi.favoriteSlot = -2;
+            gi.favoriteSlot = CoreRepositories.isLocalFavorite(gi.gid) ? -1 : -2;
         }
 
         parserTag(gi, e);

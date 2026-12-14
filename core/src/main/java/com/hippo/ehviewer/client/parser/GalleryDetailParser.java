@@ -20,6 +20,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.core.CoreSettings;
+import com.hippo.ehviewer.core.repo.CoreRepositories;
 import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.EhUtils;
 import com.hippo.ehviewer.client.data.GalleryComment;
@@ -557,7 +558,7 @@ public class GalleryDetailParser {
             List<GalleryComment> list = new ArrayList<>();
             for (int i = 0, n = c1s.size(); i < n; i++) {
                 GalleryComment comment = parseComment(c1s.get(i));
-                if (null != comment) {
+                if (null != comment && !CoreRepositories.isBlacklisted(comment.user)) {
                     list.add(comment);
                 }
             }
