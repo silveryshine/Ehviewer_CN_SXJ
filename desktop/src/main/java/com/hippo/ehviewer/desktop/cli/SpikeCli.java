@@ -62,6 +62,7 @@ public final class SpikeCli {
         long detailGid = 0L;
         String detailToken = null;
         long detailWaitSeconds = 30L;
+        boolean saveCookieOnly = false;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -94,6 +95,9 @@ public final class SpikeCli {
                     break;
                 case "--detail-wait":
                     detailWaitSeconds = Long.parseLong(args[++i]);
+                    break;
+                case "--save-cookie":
+                    saveCookieOnly = true;
                     break;
                 case "--help":
                     printHelp();
@@ -137,6 +141,11 @@ public final class SpikeCli {
         } else {
             boolean stored = !platform.cookies().getForDomain("e-hentai.org").isEmpty();
             System.out.println("[0/4] cookies from local store: " + stored);
+        }
+
+        if (saveCookieOnly) {
+            System.out.println("COOKIE SAVED");
+            System.exit(0);
         }
 
         OkHttpClient client = platform.http().client();
@@ -329,5 +338,6 @@ public final class SpikeCli {
         System.out.println("Usage: spikeCli [--gid N --token HEX] [--page URL] [--cookie \"k=v; ...\"] [--out DIR]");
         System.out.println("       spikeCli --import-db <eh.export.db> [--import-policy desktop|file]");
         System.out.println("       spikeCli --detail-gid N --detail-token HEX [--detail-wait SECONDS]");
+        System.out.println("       spikeCli --save-cookie --cookie \"k=v; ...\"   (只写 Cookie，不发请求)");
     }
 }
