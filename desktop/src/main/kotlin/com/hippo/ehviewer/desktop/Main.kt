@@ -10,16 +10,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 
-fun main() = application {
-    Window(
-        onCloseRequest = ::exitApplication,
-        title = "EhViewer Desktop (Phase 0)",
-    ) {
-        MaterialTheme {
-            Surface {
-                Column(Modifier.padding(24.dp)) {
-                    Text("EhViewer Desktop")
-                    Text("Phase 0 骨架：core 模块 + 平台接口 + CLI spike")
+fun main() {
+    DesktopBootstrap.init()
+    application {
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = "EhViewer Desktop (Phase 1)",
+        ) {
+            MaterialTheme {
+                Surface {
+                    Column(Modifier.padding(24.dp)) {
+                        Text("EhViewer Desktop")
+                        Text("Phase 1：平台底座已装配（Settings / Cookie / Storage / HTTP）")
+                    }
                 }
             }
         }

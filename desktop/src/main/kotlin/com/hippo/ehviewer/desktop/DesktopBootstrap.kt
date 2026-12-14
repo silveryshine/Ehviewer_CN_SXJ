@@ -1,0 +1,46 @@
+package com.hippo.ehviewer.desktop
+
+import com.hippo.ehviewer.core.AppContext
+import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.desktop.platform.DesktopPlatform
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.Paths
+
+/**
+ * 桌面进程启动装配：确定目录、初始化平台存储、注入 core。
+ */
+object DesktopBootstrap {
+
+    @Volatile
+    private var platform: DesktopPlatform? = null
+
+    @JvmStatic
+    @Synchronized
+    fun init(): DesktopPlatform {
+        platform?.let { return it }
+
+        // Windows 下让 JVM 走 WinINET 系统代理；IPv4 优先避免部分站点 IPv6 黑洞。
+        System.setProperty("java.net.useSystemProxies", "true")
+        System.setProperty("java.net.preferIPv4Stack", "true")
+
+        val appData = System.getenv("APPDATA")
+        val configRoot: Path = if (appData.isNullOrBlank()) {
+            Paths.get(System.getProperty("user.home"), ".ehviewer")
+        } else {
+            Paths.get(appData, "EhViewer")
+        }
+        val downloadRoot: Path = Paths.get(System.getProperty("user.home"), "EhViewer", "download")
+        Files.createDirectories(configRoot)
+        Files.createDirectories(downloadRoot)
+
+        val created = DesktopPlatform(configRoot, downloadRoot)
+        CoreSettings.init(created.settings())
+        AppContext.init(created, created.executor)
+        platform = created
+        return created
+    }
+
+    @JvmStatic
+    fun get(): DesktopPlatform = init()
+}

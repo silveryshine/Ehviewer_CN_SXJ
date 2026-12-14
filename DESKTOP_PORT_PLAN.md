@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v1.3（Phase 1 进行中：数据模型去 Parcelable + 22 个 parser 已迁入 core，测试全绿）
+- 状态：v1.4（Phase 1 进行中：parser 迁移完成；Settings/Cookie/Storage/HTTP 平台底座已落地）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -328,8 +328,10 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 **Phase 1 — 内核抽取（4 周，进行中）**
 
 > 2026-12-14 进展：22 个 parser、18 个数据模型、8 个异常类已迁入 core，29 个测试全绿；`ListUrlBuilder`/`EhHomeParser`/`MyTagLitParser` 因依赖 UI/平台暂缓（详见 `PHASE1_REPORT.md`）。
+> 同日平台底座：`CoreSettings` 接 `KeyValueStore`，SQLite Cookie + OkHttp CookieJar，NIO Storage、Skia 图片、HTTP/调度/日志装配完成；CLI 已验证 Cookie 持久化后仍保持登录（详见 `PHASE1_PLATFORM_REPORT.md`）。
 
-- [ ] `Settings` 门面 + `KeyValueStore`；`CookieStore` 接口化。
+- [x] `Settings` 门面 + `KeyValueStore`；`CookieStore` 接口化。
+- [x] Windows 平台实现：Properties 设置、SQLite Cookie、NIO Storage、Skia 图片、OkHttp 装配。
 - [ ] `EhApplication` 拆分：网络/缓存/全局对象注册表下沉 core。
 - [x] 数据模型去 `Parcelable`（core 侧完成；Android 侧未改，按约定不处理）。
 - [x] `client/parser` 全量迁移（22/25；3 个暂缓）。

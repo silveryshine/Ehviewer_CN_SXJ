@@ -1,47 +1,92 @@
 package com.hippo.ehviewer.core;
 
+import com.hippo.ehviewer.core.platform.KeyValueStore;
+
 /**
- * core 侧的最小配置开关，由平台在启动时注入；Phase 1 先覆盖解析器需要的两项。
+ * core 侧设置门面：解析器/下载器只依赖这里的 getter。
+ * 有 KeyValueStore 时读平台存储；否则退回进程内默认值（CLI、单元测试）。
  */
 public final class CoreSettings {
 
-    private static volatile boolean fixThumbUrl = false;          // 对齐 Android 默认值
-    private static volatile boolean showTagTranslations = true;   // 对齐 Android 默认值
-    private static volatile int thumbResolution = 0;              // 0=原始，1=250，2=300
-    private static volatile int gallerySite = 0;                 // 0=e-hentai，1=exhentai
+    public static final String KEY_FIX_THUMB_URL = "fix_thumb_url";
+    public static final String KEY_SHOW_TAG_TRANSLATIONS = "show_tag_translations";
+    public static final String KEY_THUMB_RESOLUTION = "thumb_resolution";
+    public static final String KEY_GALLERY_SITE = "gallery_site";
+
+    private static final boolean DEFAULT_FIX_THUMB_URL = false;
+    private static final boolean DEFAULT_SHOW_TAG_TRANSLATIONS = true;
+    private static final int DEFAULT_THUMB_RESOLUTION = 0;
+    private static final int DEFAULT_GALLERY_SITE = 0;
+
+    private static volatile KeyValueStore store;
+
+    private static volatile boolean fixThumbUrl = DEFAULT_FIX_THUMB_URL;
+    private static volatile boolean showTagTranslations = DEFAULT_SHOW_TAG_TRANSLATIONS;
+    private static volatile int thumbResolution = DEFAULT_THUMB_RESOLUTION;
+    private static volatile int gallerySite = DEFAULT_GALLERY_SITE;
 
     private CoreSettings() {
     }
 
+    public static void init(KeyValueStore keyValueStore) {
+        store = keyValueStore;
+    }
+
     public static boolean getFixThumbUrl() {
-        return fixThumbUrl;
+        KeyValueStore s = store;
+        return s == null ? fixThumbUrl : s.getBoolean(KEY_FIX_THUMB_URL, DEFAULT_FIX_THUMB_URL);
     }
 
     public static void setFixThumbUrl(boolean value) {
-        fixThumbUrl = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_FIX_THUMB_URL, value);
+        } else {
+            fixThumbUrl = value;
+        }
     }
 
     public static boolean getShowTagTranslations() {
-        return showTagTranslations;
+        KeyValueStore s = store;
+        return s == null ? showTagTranslations
+                : s.getBoolean(KEY_SHOW_TAG_TRANSLATIONS, DEFAULT_SHOW_TAG_TRANSLATIONS);
     }
 
     public static void setShowTagTranslations(boolean value) {
-        showTagTranslations = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_SHOW_TAG_TRANSLATIONS, value);
+        } else {
+            showTagTranslations = value;
+        }
     }
 
     public static int getThumbResolution() {
-        return thumbResolution;
+        KeyValueStore s = store;
+        return s == null ? thumbResolution
+                : s.getInt(KEY_THUMB_RESOLUTION, DEFAULT_THUMB_RESOLUTION);
     }
 
     public static void setThumbResolution(int value) {
-        thumbResolution = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putInt(KEY_THUMB_RESOLUTION, value);
+        } else {
+            thumbResolution = value;
+        }
     }
 
     public static int getGallerySite() {
-        return gallerySite;
+        KeyValueStore s = store;
+        return s == null ? gallerySite : s.getInt(KEY_GALLERY_SITE, DEFAULT_GALLERY_SITE);
     }
 
     public static void setGallerySite(int value) {
-        gallerySite = value;
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putInt(KEY_GALLERY_SITE, value);
+        } else {
+            gallerySite = value;
+        }
     }
 }

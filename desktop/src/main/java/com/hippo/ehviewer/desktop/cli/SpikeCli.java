@@ -2,6 +2,8 @@ package com.hippo.ehviewer.desktop.cli;
 
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.client.parser.GalleryApiParser;
+import com.hippo.ehviewer.core.platform.Platform;
+import com.hippo.ehviewer.desktop.DesktopBootstrap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -14,7 +16,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -25,16 +26,14 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * Phase 0 spike CLI：
- * 1) 抓首页 HTML，提取 /g/&lt;gid&gt;/&lt;token&gt; 链接（真实 HTML 链路）；
- * 2) 用真实 GalleryApiParser 走 gdata；
- * 3) 下载缩略图验证图片链路；
- * 4) 可选：带 Cookie 访问收藏页，验证登录态。
+ * Phase 1 CLI：
+ * 1) 首页 HTML -> /g/<gid>/<token>；
+ * 2) gdata -> GalleryApiParser；
+ * 3) 缩略图落盘；
+ * 4) Cookie 登录态与 exhentai 检查。
  *
- * 用法：
- *   gradle :desktop:spikeCli --args=""
- *   gradle :desktop:spikeCli --args="--gid 123 --token abcdef1234"
- *   gradle :desktop:spikeCli --args="--cookie \"ipb_member_id=...; ipb_pass_hash=...; igneous=...\""
+ * Cookie 通过 --cookie 或 EHV_COOKIE 传入后写入本地 SQLite CookieStore；
+ * 后续请求由 OkHttp CookieJar 自动携带，不再手工拼 header。
  */
 public final class SpikeCli {
 
@@ -43,9 +42,6 @@ public final class SpikeCli {
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
     private static final Pattern GALLERY_LINK =
             Pattern.compile("^https?://[^/]+/g/(\\d+)/([0-9a-f]+)/?$", Pattern.CASE_INSENSITIVE);
-    private static final String UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    + "(KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36";
 
     public static void main(String[] args) throws Exception {
         String cookie = System.getenv("EHV_COOKIE");
@@ -79,10 +75,16 @@ public final class SpikeCli {
             }
         }
 
-        OkHttpClient client = new OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .build();
+        Platform platform = DesktopBootstrap.init();
+        if (cookie != null && !cookie.isEmpty()) {
+            seedCookies(platform, cookie);
+            System.out.println("[0/4] cookies saved to local store");
+        } else {
+            boolean stored = !platform.cookies().getForDomain("e-hentai.org").isEmpty();
+            System.out.println("[0/4] cookies from local store: " + stored);
+        }
+
+        OkHttpClient client = platform.http().client();
 
         if (token == null || gid == 0L) {
             System.out.println("[1/4] HTML: " + page);
@@ -116,21 +118,36 @@ public final class SpikeCli {
         System.out.println("[3/4] thumbnail: " + info.thumb);
         Files.createDirectories(outDir);
         Path thumb = outDir.resolve(gid + ".jpg");
-        byte[] bytes = download(client, info.thumb, cookie);
+        byte[] bytes = download(client, info.thumb);
         Files.write(thumb, bytes);
         System.out.println("      saved " + thumb.toAbsolutePath() + " (" + bytes.length + " bytes)");
 
         System.out.println("[4/4] login check");
-        if (cookie == null || cookie.isEmpty()) {
-            System.out.println("      skipped (set EHV_COOKIE or --cookie)");
+        boolean stored = !platform.cookies().getForDomain("e-hentai.org").isEmpty();
+        if (!stored) {
+            System.out.println("      skipped (no cookies; pass --cookie or EHV_COOKIE)");
         } else {
-            System.out.println("      " + checkLogin(client, cookie));
-            System.out.println("      " + checkEx(client, cookie));
+            System.out.println("      " + checkLogin(client));
+            System.out.println("      " + checkEx(client));
         }
 
         System.out.println("SPIKE OK");
         // OkHttp / Skiko 可能留下非守护线程，显式退出避免 Gradle JavaExec 挂住。
         System.exit(0);
+    }
+
+    private static void seedCookies(Platform platform, String raw) {
+        for (String part : raw.split(";")) {
+            int index = part.indexOf('=');
+            if (index <= 0) {
+                continue;
+            }
+            String name = part.substring(0, index).trim();
+            String value = part.substring(index + 1).trim();
+            for (String host : new String[]{"e-hentai.org", "exhentai.org", "forums.e-hentai.org"}) {
+                platform.cookies().put(host, name, value);
+            }
+        }
     }
 
     private static String[] findGalleryFromHtml(OkHttpClient client, String page) throws IOException {
@@ -176,12 +193,9 @@ public final class SpikeCli {
         }
     }
 
-    private static byte[] download(OkHttpClient client, String url, String cookie) throws IOException {
-        Request.Builder builder = new Request.Builder().url(url);
-        if (cookie != null && !cookie.isEmpty()) {
-            builder.header("Cookie", cookie);
-        }
-        try (Response response = client.newCall(builder.build()).execute()) {
+    private static byte[] download(OkHttpClient client, String url) throws IOException {
+        Request request = new Request.Builder().url(url).build();
+        try (Response response = client.newCall(request).execute()) {
             if (!response.isSuccessful()) {
                 throw new IOException("HTTP " + response.code() + " for " + url);
             }
@@ -189,17 +203,14 @@ public final class SpikeCli {
         }
     }
 
-    private static String checkLogin(OkHttpClient client, String cookie) throws IOException {
+    private static String checkLogin(OkHttpClient client) throws IOException {
         Request request = new Request.Builder()
                 .url("https://e-hentai.org/favorites.php")
-                .header("User-Agent", UA)
                 .header("Referer", "https://e-hentai.org/")
-                .header("Cookie", cookie)
                 .build();
         try (Response response = client.newCall(request).execute()) {
             String body = response.body().string();
             String finalUrl = response.request().url().toString();
-            // 登录成功：停留在 favorites.php，页面含收藏分类 favcat，且未跳到 bounce_login。
             boolean loggedIn = finalUrl.contains("favorites.php")
                     && body.contains("favcat")
                     && !body.contains("bounce_login");
@@ -210,12 +221,10 @@ public final class SpikeCli {
         }
     }
 
-    private static String checkEx(OkHttpClient client, String cookie) throws IOException {
+    private static String checkEx(OkHttpClient client) throws IOException {
         Request request = new Request.Builder()
                 .url("https://exhentai.org/")
-                .header("User-Agent", UA)
                 .header("Referer", "https://e-hentai.org/")
-                .header("Cookie", cookie)
                 .build();
         try (Response response = client.newCall(request).execute()) {
             String body = response.body().string();
