@@ -90,13 +90,8 @@ public class GalleryListParser {
     }
 
     public static Result parse(@NonNull String body, int mode) throws Exception {
-        Document d;
-        try {
-            d = Jsoup.parse(body);
-            return parse(d, body, mode);
-        } catch (Throwable ignored) {
-            return new Result();
-        }
+        Document d = Jsoup.parse(body);
+        return parse(d, body, mode);
     }
 
     public static Result parse(@NonNull Document d,@NonNull String body, int mode) throws Exception {
@@ -201,7 +196,10 @@ public class GalleryListParser {
         try {
             Element itg = d.getElementsByClass("itg").first();
             Elements es;
-            assert itg != null;
+            if (itg == null) {
+                // 频控/封禁页、登录页等没有 itg 容器；抛出原始 body 供上层展示。
+                throw new ParseException("No gallery list container", body);
+            }
             if ("table".equalsIgnoreCase(itg.tagName())) {
                 es = itg.child(0).children();
             } else {
@@ -227,6 +225,8 @@ public class GalleryListParser {
 //                throw new ParseException("No gallery", body);
             }
             result.galleryInfoList = list;
+        } catch (ParseException e) {
+            throw e;
         } catch (Throwable e) {
             ExceptionUtils.throwIfFatal(e);
             e.printStackTrace();
