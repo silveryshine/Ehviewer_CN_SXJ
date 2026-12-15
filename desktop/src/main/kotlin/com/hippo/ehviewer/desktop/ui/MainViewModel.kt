@@ -88,7 +88,6 @@ class MainViewModel {
         private set
 
     private var detailBackRoute: Route = Route.List
-    private var downloadEngine: DownloadEngine? = null
 
     init {
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
@@ -294,12 +293,8 @@ class MainViewModel {
     }
 
     private fun engine(): DownloadEngine {
-        downloadEngine?.let { return it }
-        val platform = DesktopBootstrap.get()
-        val created = DownloadEngine(platform.storage(), platform.repositories, platform.http().client())
+        val created = com.hippo.ehviewer.desktop.DesktopDownloads.get()
         created.setListener { refreshDownloads() }
-        created.resumePending()
-        downloadEngine = created
         return created
     }
 
@@ -428,7 +423,6 @@ class MainViewModel {
         }
 
     fun close() {
-        downloadEngine?.close()
         scope.cancel()
     }
 }
