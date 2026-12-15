@@ -16,7 +16,12 @@ public class DownloadInfo extends GalleryInfo {
     public static final int STATE_UPDATE = 5;
     public static final int GOTO_NEW = 6;
 
+    public static final int IMAGE_MODE_UNKNOWN = 0;
+    public static final int IMAGE_MODE_NORMAL = 1;
+    public static final int IMAGE_MODE_ORIGIN = 2;
+
     public int state;
+    public int imageMode = IMAGE_MODE_UNKNOWN;
     public int legacy;
     public long time;
     public String label;

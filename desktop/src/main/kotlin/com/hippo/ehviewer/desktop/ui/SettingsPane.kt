@@ -47,6 +47,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var fileWins by remember { mutableStateOf(false) }
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
+    var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
     val loggedIn = platform.cookieCount("e-hentai.org") > 0
 
     LaunchedEffect(Unit) {
@@ -99,6 +100,22 @@ fun SettingsPane(viewModel: MainViewModel) {
                     message = "下载目录已更新：$downloadDir"
                 }
             }) { Text("选择目录") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("下载原图")
+                Spacer(Modifier.width(16.dp))
+                Switch(
+                    checked = downloadOriginImage,
+                    onCheckedChange = {
+                        downloadOriginImage = it
+                        CoreSettings.setDownloadOriginImage(it)
+                    },
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (downloadOriginImage) "优先原图，体积较大" else "使用 1280px Normal 档",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
 
         SettingsSection("缩略图缓存") {

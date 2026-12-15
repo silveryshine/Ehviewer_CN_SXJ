@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 import java.time.Instant
 import java.time.ZoneId
@@ -43,6 +44,8 @@ private enum class SortMode(val label: String) {
     PROGRESS("进度"),
 }
 
+private data class RedownloadTarget(val info: DownloadInfo, val origin: Boolean)
+
 @Composable
 fun DownloadsPane(viewModel: MainViewModel) {
     val state = viewModel.downloadsState
@@ -50,6 +53,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
     var labelFilter by remember { mutableStateOf("全部") }
     var sortMode by remember { mutableStateOf(SortMode.TIME) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var redownloadTarget by remember { mutableStateOf<RedownloadTarget?>(null) }
 
     val labelOptions = remember(state.items, viewModel.downloadLabels) {
         (listOf("全部", "default") + viewModel.downloadLabels).distinct()
@@ -143,11 +147,23 @@ fun DownloadsPane(viewModel: MainViewModel) {
             ) {
                 if (active.isNotEmpty()) {
                     item { SectionHeader("下载中 · ${active.size}") }
-                    items(active, key = { it.gid }) { info -> DownloadRow(info, viewModel) }
+                    items(active, key = { it.gid }) { info ->
+                        DownloadRow(
+                            info,
+                            viewModel,
+                            viewModel.downloadResolutions[info.gid],
+                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
+                    }
                 }
                 if (finished.isNotEmpty()) {
                     item { SectionHeader("已下载 · ${finished.size}") }
-                    items(finished, key = { it.gid }) { info -> DownloadRow(info, viewModel) }
+                    items(finished, key = { it.gid }) { info ->
+                        DownloadRow(
+                            info,
+                            viewModel,
+                            viewModel.downloadResolutions[info.gid],
+                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
+                    }
                 }
             }
         }
@@ -165,6 +181,29 @@ fun DownloadsPane(viewModel: MainViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+                },
+            )
+        }
+
+        redownloadTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { redownloadTarget = null },
+                title = { Text(if (target.origin) "下载原图" else "下载1280px") },
+                text = {
+                    Text(
+                        "会删除该画廊已下载的图片，并按" +
+                            (if (target.origin) "原图" else " 1280px") +
+                            "重新入队。"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        redownloadTarget = null
+                        viewModel.redownload(target.info, target.origin)
+                    }) { Text("重新下载") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { redownloadTarget = null }) { Text("取消") }
                 },
             )
         }
@@ -205,7 +244,12 @@ private fun SectionHeader(text: String) {
 }
 
 @Composable
-private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
+private fun DownloadRow(
+    info: DownloadInfo,
+    viewModel: MainViewModel,
+    resolution: String?,
+    onRedownload: (DownloadInfo, Boolean) -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().padding(10.dp),
@@ -226,6 +270,10 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
                 Text(
                     "${stateText(info.state)} · ${info.label ?: "default"} · ${info.downloaded}/${info.total} 页",
                     style = MaterialTheme.typography.labelMedium,
+                )
+                Text(
+                    "档位：${modeText(info, resolution)} · 分辨率：${resolution ?: "—"}",
+                    style = MaterialTheme.typography.labelSmall,
                 )
                 val progress = if (info.total > 0) {
                     (info.downloaded.toFloat() / info.total).coerceIn(0f, 1f)
@@ -261,6 +309,13 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
                 DownloadInfo.STATE_FAILED -> {
                     Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
                 }
+
+                DownloadInfo.STATE_FINISH -> {
+                    val currentOrigin = isCurrentOrigin(info, resolution)
+                    Button(onClick = { onRedownload(info, !currentOrigin) }) {
+                        Text(if (currentOrigin) "下载1280px" else "下载原图")
+                    }
+                }
             }
             Spacer(Modifier.width(6.dp))
             Button(onClick = { viewModel.openDetail(info) }) { Text("详情") }
@@ -270,8 +325,23 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
     }
 }
 
-private fun stateText(state: Int): String = when (state) {
-    DownloadInfo.STATE_INVALID -> "无效"
+private fun modeText(info: DownloadInfo, resolution: String?): String = when (info.imageMode) {
+    DownloadInfo.IMAGE_MODE_ORIGIN -> "原图"
+    DownloadInfo.IMAGE_MODE_NORMAL -> "1280px"
+    else -> when {
+        resolution == null -> "未知"
+        resolution.startsWith("1280×") -> "1280px（推断）"
+        else -> "原图（推断）"
+    }
+}
+
+private fun isCurrentOrigin(info: DownloadInfo, resolution: String?): Boolean = when (info.imageMode) {
+    DownloadInfo.IMAGE_MODE_ORIGIN -> true
+    DownloadInfo.IMAGE_MODE_NORMAL -> false
+    else -> resolution != null && !resolution.startsWith("1280×")
+}
+
+private fun stateText(state: Int): String = when (state) {    DownloadInfo.STATE_INVALID -> "无效"
     DownloadInfo.STATE_NONE -> "未开始"
     DownloadInfo.STATE_WAIT -> "等待中"
     DownloadInfo.STATE_DOWNLOAD -> "下载中"

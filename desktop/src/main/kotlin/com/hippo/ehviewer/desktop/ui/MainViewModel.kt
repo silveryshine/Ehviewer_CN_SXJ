@@ -12,6 +12,7 @@ import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
@@ -94,6 +95,11 @@ class MainViewModel {
 
     var downloadLabels by mutableStateOf<List<String>>(emptyList())
         private set
+
+    var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
+
+    private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
     private var currentDetailGid: Long? = null
 
@@ -264,10 +270,12 @@ class MainViewModel {
             val labels = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
             }
+            val resolutions = resolveResolutions(items)
             logger.info("downloads loaded: {} items", items.size)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
                 downloadLabels = labels
+                downloadResolutions = resolutions
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
                 }
@@ -283,9 +291,11 @@ class MainViewModel {
             val labels = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
             }
+            val resolutions = resolveResolutions(items)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
                 downloadLabels = labels
+                downloadResolutions = resolutions
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
                 }
@@ -322,6 +332,7 @@ class MainViewModel {
     }
 
     fun deleteDownload(gid: Long) {
+        resolutionCache.remove(gid)
         scope.launch {
             withContext(Dispatchers.IO) {
                 engine().delete(gid)
@@ -366,14 +377,74 @@ class MainViewModel {
         }
     }
 
-    fun openDownloadFolder(info: DownloadInfo) {
-        scope.launch(Dispatchers.IO) {
+    fun redownload(info: DownloadInfo, origin: Boolean) {
+        resolutionCache.remove(info.gid)
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
+                dir?.children()?.forEach { child ->
+                    if (!child.isDirectory()) {
+                        child.delete()
+                    }
+                }
+                val engine = engine()
+                engine.delete(info.gid)
+                engine.enqueue(info, info.label, origin)
+            }
+            refreshDownloads()
+        }
+    }
+
+    fun openDownloadFolder(info: DownloadInfo) {        scope.launch(Dispatchers.IO) {
             val platform = DesktopBootstrap.get()
             val ref = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
             val path = (ref as? NioStorageRef)?.path
             val target = path?.takeIf { it.toFile().exists() } ?: platform.currentDownloadDirectory()
             runCatching { java.awt.Desktop.getDesktop().open(target.toFile()) }
         }
+    }
+
+    private suspend fun resolveResolutions(items: List<DownloadInfo>): Map<Long, String> =
+        withContext(Dispatchers.IO) {
+            val result = HashMap<Long, String>()
+            for (info in items) {
+                val cached = resolutionCache[info.gid]
+                if (cached != null) {
+                    result[info.gid] = cached
+                    continue
+                }
+                val value = probeResolution(info)
+                if (value != null) {
+                    resolutionCache[info.gid] = value
+                    result[info.gid] = value
+                }
+            }
+            result
+        }
+
+    private fun probeResolution(info: DownloadInfo): String? {
+        return try {
+            val platform = DesktopBootstrap.get()
+            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return null
+            val file = SpiderDen.findImageFile(dir, 0) ?: findFirstImage(dir) ?: return null
+            val bytes = file.openInputStream().use { it.readBytes() }
+            val size = platform.imageProbe().probe(bytes) ?: return null
+            val value = "${size.width}×${size.height}"
+            logger.info("resolution gid={} -> {}", info.gid, value)
+            value
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun findFirstImage(dir: StorageRef): StorageRef? {
+        val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
+        val children = dir.children() ?: return null
+        return children
+            .filter { !it.isDirectory() }
+            .filter { it.name().substringAfterLast('.', "").lowercase() in extensions }
+            .minByOrNull { it.name() }
     }
 
     private fun engine(): DownloadEngine {

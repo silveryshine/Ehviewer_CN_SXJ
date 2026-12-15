@@ -63,6 +63,7 @@ public final class SpiderQueen implements AutoCloseable {
     private final PageFetcher mFetcher;
     private final SpiderDen mSpiderDen;
     private final ExecutorService mExecutor;
+    private final boolean mDownloadOriginImage;
 
     private final Object mLock = new Object();
     private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
@@ -73,15 +74,23 @@ public final class SpiderQueen implements AutoCloseable {
     private volatile int mPages;
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient) {
-        this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS);
+        this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS,
+                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
     }
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads) {
+        this(storage, galleryInfo, fetcher, threads,
+                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
+    }
+
+    public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads,
+                       boolean downloadOriginImage) {
         mStorage = storage;
         mGalleryInfo = galleryInfo;
         mFetcher = fetcher;
         mSpiderDen = new SpiderDen(storage, galleryInfo);
         mPages = galleryInfo.pages > 0 ? galleryInfo.pages : -1;
+        mDownloadOriginImage = downloadOriginImage;
         mExecutor = Executors.newFixedThreadPool(Math.max(1, threads), runnable -> {
             Thread thread = new Thread(runnable, "spider-queen");
             thread.setDaemon(true);
@@ -152,8 +161,13 @@ public final class SpiderQueen implements AutoCloseable {
             }
 
             Set<String> candidates = new LinkedHashSet<>();
-            addCandidate(candidates, result.imageUrl);
-            addCandidate(candidates, result.originImageUrl);
+            if (mDownloadOriginImage) {
+                addCandidate(candidates, result.originImageUrl);
+                addCandidate(candidates, result.imageUrl);
+            } else {
+                addCandidate(candidates, result.imageUrl);
+                addCandidate(candidates, result.originImageUrl);
+            }
             byte[] bytes = tryCandidates(candidates, pageUrl, index);
             if (bytes != null) {
                 return bytes;
@@ -173,9 +187,14 @@ public final class SpiderQueen implements AutoCloseable {
                     throw new Image509Exception();
                 }
                 candidates.clear();
-                addCandidate(candidates, api.imageUrl);
+                if (mDownloadOriginImage) {
+                    addCandidate(candidates, api.originImageUrl);
+                    addCandidate(candidates, api.imageUrl);
+                } else {
+                    addCandidate(candidates, api.imageUrl);
+                    addCandidate(candidates, api.originImageUrl);
+                }
                 addCandidate(candidates, api.otherImageUrl);
-                addCandidate(candidates, api.originImageUrl);
                 bytes = tryCandidates(candidates, pageUrl, index);
                 if (bytes != null) {
                     return bytes;

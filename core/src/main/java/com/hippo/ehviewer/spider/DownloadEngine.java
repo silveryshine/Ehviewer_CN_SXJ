@@ -72,6 +72,10 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public DownloadInfo enqueue(GalleryInfo info, String label) {
+        return enqueue(info, label, com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
+    }
+
+    public DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage) {
         Task existing = mTasks.get(info.gid);
         if (existing != null && existing.info.state == DownloadInfo.STATE_DOWNLOAD) {
             return existing.info;
@@ -82,6 +86,9 @@ public final class DownloadEngine implements AutoCloseable {
         }
         copyInfo(info, download);
         download.label = label;
+        download.imageMode = originImage
+                ? DownloadInfo.IMAGE_MODE_ORIGIN
+                : DownloadInfo.IMAGE_MODE_NORMAL;
         download.state = DownloadInfo.STATE_WAIT;
         download.time = System.currentTimeMillis();
         download.finished = 0;
@@ -90,7 +97,7 @@ public final class DownloadEngine implements AutoCloseable {
         download.speed = 0;
         mRepositories.downloads().upsert(download);
 
-        Task task = new Task(download);
+        Task task = new Task(download, originImage);
         mTasks.put(info.gid, task);
         mQueue.offer(info.gid);
         notifyChanged();
@@ -106,7 +113,7 @@ public final class DownloadEngine implements AutoCloseable {
             if (info.state == DownloadInfo.STATE_WAIT || info.state == DownloadInfo.STATE_DOWNLOAD) {
                 info.state = DownloadInfo.STATE_WAIT;
                 mRepositories.downloads().upsert(info);
-                mTasks.put(info.gid, new Task(info));
+                mTasks.put(info.gid, new Task(info, isOriginTask(info)));
                 mQueue.offer(info.gid);
             }
         }
@@ -134,7 +141,7 @@ public final class DownloadEngine implements AutoCloseable {
             if (info == null) {
                 return;
             }
-            task = new Task(info);
+            task = new Task(info, isOriginTask(info));
             mTasks.put(gid, task);
         }
         task.stop = false;
@@ -186,7 +193,10 @@ public final class DownloadEngine implements AutoCloseable {
         persist(task);
         notifyChanged();
 
-        task.queen = new SpiderQueen(mStorage, task.info, mFetcher, mPageThreads);
+        task.queen = new SpiderQueen(mStorage, task.info, mFetcher, mPageThreads, task.originImage);
+        task.info.imageMode = task.originImage
+                ? DownloadInfo.IMAGE_MODE_ORIGIN
+                : DownloadInfo.IMAGE_MODE_NORMAL;
         long start = System.currentTimeMillis();
         try {
             task.queen.downloadAll(new SpiderQueen.DownloadListener() {
@@ -262,6 +272,16 @@ public final class DownloadEngine implements AutoCloseable {
         }
     }
 
+    private static boolean isOriginTask(DownloadInfo info) {
+        if (info.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN) {
+            return true;
+        }
+        if (info.imageMode == DownloadInfo.IMAGE_MODE_NORMAL) {
+            return false;
+        }
+        return com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage();
+    }
+
     private static void copyInfo(GalleryInfo from, DownloadInfo to) {
         to.gid = from.gid;
         to.token = from.token;
@@ -292,14 +312,16 @@ public final class DownloadEngine implements AutoCloseable {
 
     private static final class Task {
         final DownloadInfo info;
+        final boolean originImage;
         final AtomicInteger downloaded = new AtomicInteger();
         final AtomicInteger failed = new AtomicInteger();
         volatile SpiderQueen queen;
         volatile boolean stop;
         volatile long lastPersist;
 
-        Task(DownloadInfo info) {
+        Task(DownloadInfo info, boolean originImage) {
             this.info = info;
+            this.originImage = originImage;
         }
     }
 }

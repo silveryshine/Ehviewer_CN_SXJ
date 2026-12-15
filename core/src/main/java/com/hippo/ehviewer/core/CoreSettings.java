@@ -15,6 +15,7 @@ public final class CoreSettings {
     public static final String KEY_SHOW_GALLERY_PAGES = "show_gallery_pages";
     public static final String KEY_SAVE_PARSE_ERROR_BODY = "save_parse_error_body";
     public static final String KEY_DARK_THEME = "dark_theme";
+    public static final String KEY_DOWNLOAD_ORIGIN_IMAGE = "download_origin_image";
 
     private static final boolean DEFAULT_FIX_THUMB_URL = false;
     private static final boolean DEFAULT_SHOW_TAG_TRANSLATIONS = true;
@@ -32,6 +33,7 @@ public final class CoreSettings {
     private static volatile boolean showGalleryPages = false;
     private static volatile boolean saveParseErrorBody = false;
     private static volatile boolean darkTheme = false;
+    private static volatile boolean downloadOriginImage = true;
     private static volatile EventPaneListener eventPaneListener;
 
     public interface EventPaneListener {
@@ -165,6 +167,20 @@ public final class CoreSettings {
             s.putBoolean(KEY_DARK_THEME, value);
         } else {
             darkTheme = value;
+        }
+    }
+
+    public static boolean getDownloadOriginImage() {
+        KeyValueStore s = store;
+        return s == null ? downloadOriginImage : s.getBoolean(KEY_DOWNLOAD_ORIGIN_IMAGE, true);
+    }
+
+    public static void setDownloadOriginImage(boolean value) {
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_DOWNLOAD_ORIGIN_IMAGE, value);
+        } else {
+            downloadOriginImage = value;
         }
     }
 }
