@@ -61,6 +61,10 @@ public final class EhUtils {
         return handleThumbUrlResolution(url, CoreSettings.getThumbResolution());
     }
 
+    public static String getSuitableTitle(com.hippo.ehviewer.client.data.GalleryInfo info) {
+        return info.titleJpn != null && !info.titleJpn.isEmpty() ? info.titleJpn : info.title;
+    }
+
     public static String handleThumbUrlResolution(String url, int resolutionSetting) {
         if (url == null) {
             return null;
