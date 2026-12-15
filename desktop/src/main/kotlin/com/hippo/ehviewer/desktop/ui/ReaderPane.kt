@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -90,12 +91,12 @@ fun ReaderPane(viewModel: MainViewModel) {
         }
     }
 
-    LaunchedEffect(state.continuous) {
+    LaunchedEffect(state.mode) {
         focusRequester.requestFocus()
     }
 
-    LaunchedEffect(state.continuous, listState, state.pages.size) {
-        if (state.continuous && state.pages.isNotEmpty()) {
+    LaunchedEffect(state.mode, listState, state.pages.size) {
+        if (state.mode == ReaderMode.CONTINUOUS && state.pages.isNotEmpty()) {
             listState.scrollToItem(state.index.coerceIn(0, state.pages.lastIndex))
             snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
                 viewModel.saveReaderProgress(index)
@@ -104,7 +105,7 @@ fun ReaderPane(viewModel: MainViewModel) {
     }
 
     fun goPrev() {
-        if (state.continuous) {
+        if (state.mode == ReaderMode.CONTINUOUS) {
             scope.launch {
                 listState.animateScrollToItem((listState.firstVisibleItemIndex - 1).coerceAtLeast(0))
             }
@@ -114,7 +115,7 @@ fun ReaderPane(viewModel: MainViewModel) {
     }
 
     fun goNext() {
-        if (state.continuous) {
+        if (state.mode == ReaderMode.CONTINUOUS) {
             scope.launch {
                 listState.animateScrollToItem(
                     (listState.firstVisibleItemIndex + 1).coerceAtMost(state.pages.lastIndex.coerceAtLeast(0))
@@ -147,7 +148,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                     }
 
                     Key.MoveHome -> {
-                        if (state.continuous) {
+                        if (state.mode == ReaderMode.CONTINUOUS) {
                             scope.launch { listState.scrollToItem(0) }
                         } else {
                             viewModel.readerGoTo(0)
@@ -156,7 +157,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                     }
 
                     Key.MoveEnd -> {
-                        if (state.continuous) {
+                        if (state.mode == ReaderMode.CONTINUOUS) {
                             scope.launch { listState.scrollToItem(state.pages.lastIndex) }
                         } else {
                             viewModel.readerGoTo(state.pages.lastIndex)
@@ -170,7 +171,12 @@ fun ReaderPane(viewModel: MainViewModel) {
                     }
 
                     Key.C -> {
-                        viewModel.toggleReaderContinuous()
+                        viewModel.cycleReaderMode()
+                        true
+                    }
+
+                    Key.R -> {
+                        viewModel.toggleReaderDirection()
                         true
                     }
 
@@ -188,17 +194,24 @@ fun ReaderPane(viewModel: MainViewModel) {
                 }
             },
     ) {
-        if (state.continuous) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(state.pages.size) { index ->
-                    ContinuousPage(viewModel, index)
+        when (state.mode) {
+            ReaderMode.CONTINUOUS -> {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(state.pages.size) { index ->
+                        ContinuousPage(viewModel, index)
                     }
+                }
             }
-        } else {
+
+            ReaderMode.DOUBLE -> {
+                DoubleReader(viewModel, state)
+            }
+
+            ReaderMode.SINGLE -> {
             val image = state.bitmap
             if (image != null) {
                 val imageScale = when (state.fitMode) {
@@ -289,6 +302,7 @@ fun ReaderPane(viewModel: MainViewModel) {
             if (state.loading) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
+            }
         }
 
         state.error?.let { error ->
@@ -324,8 +338,12 @@ fun ReaderPane(viewModel: MainViewModel) {
                 Text(if (fullscreen) "退出全屏" else "全屏")
             }
             Spacer(Modifier.width(6.dp))
-            Button(onClick = viewModel::toggleReaderContinuous) {
-                Text(if (state.continuous) "单页" else "连续")
+            Button(onClick = viewModel::cycleReaderMode) {
+                Text(state.mode.label)
+            }
+            Spacer(Modifier.width(6.dp))
+            Button(onClick = viewModel::toggleReaderDirection) {
+                Text(state.direction.label)
             }
             Spacer(Modifier.width(8.dp))
             Text(
@@ -349,7 +367,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                 onValueChange = { sliderValue = it },
                 onValueChangeFinished = {
                     val target = sliderValue.toInt()
-                    if (state.continuous) {
+                    if (state.mode == ReaderMode.CONTINUOUS) {
                         scope.launch { listState.scrollToItem(target) }
                     } else {
                         viewModel.readerGoTo(target)
@@ -380,15 +398,57 @@ fun ReaderPane(viewModel: MainViewModel) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                if (state.continuous) {
-                    "连续模式 · 滚轮滚动 · ←/→ 上下页 · C 切单页 · F11 全屏 · Esc 返回"
-                } else {
-                    "单页 · ←/→ 翻页 · Ctrl+滚轮缩放 · 拖动平移 · 双击缩放 · M 适应 · C 连续 · F11 全屏"
+                when (state.mode) {
+                    ReaderMode.CONTINUOUS ->
+                        "连续 · 滚轮滚动 · ←/→ 上下页 · C 模式 · R 方向 · F11 全屏 · Esc 返回"
+                    ReaderMode.DOUBLE ->
+                        "双页 · ←/→ 翻页 · R 方向 · C 模式 · F11 全屏 · Esc 返回"
+                    ReaderMode.SINGLE ->
+                        "单页 · ←/→ 翻页 · Ctrl+滚轮缩放 · 拖动平移 · 双击缩放 · M 适应 · C 模式 · R 方向 · F11 全屏"
                 },
                 color = Color(0xFFBBBBBB),
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
+        }
+    }
+}
+
+@Composable
+private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
+    val first = state.index
+    val second = (first + 1).takeIf { it <= state.pages.lastIndex }
+    LaunchedEffect(first, second, state.mode) {
+        viewModel.ensureReaderPage(first)
+        second?.let { viewModel.ensureReaderPage(it) }
+    }
+    Row(
+        Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (state.direction == ReaderDirection.LTR) {
+            DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight())
+            second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight()) }
+        } else {
+            second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight()) }
+            DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight())
+        }
+    }
+}
+
+@Composable
+private fun DoubleSlot(viewModel: MainViewModel, index: Int, modifier: Modifier) {
+    val image = viewModel.readerPageBitmaps[index]
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            CircularProgressIndicator()
         }
     }
 }

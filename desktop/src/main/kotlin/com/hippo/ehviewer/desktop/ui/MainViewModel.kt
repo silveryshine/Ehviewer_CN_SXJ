@@ -77,6 +77,17 @@ enum class ReaderFitMode(val label: String) {
     ORIGINAL("原始"),
 }
 
+enum class ReaderMode(val label: String) {
+    SINGLE("单页"),
+    DOUBLE("双页"),
+    CONTINUOUS("连续"),
+}
+
+enum class ReaderDirection(val label: String) {
+    LTR("左→右"),
+    RTL("右→左"),
+}
+
 data class ReaderUiState(
     val info: GalleryInfo,
     val pages: List<ReaderPage>,
@@ -84,7 +95,8 @@ data class ReaderUiState(
     val bitmap: ImageBitmap? = null,
     val loading: Boolean = false,
     val error: String? = null,
-    val continuous: Boolean = false,
+    val mode: ReaderMode = ReaderMode.SINGLE,
+    val direction: ReaderDirection = ReaderDirection.LTR,
     val fitMode: ReaderFitMode = ReaderFitMode.FIT,
 )
 
@@ -302,7 +314,20 @@ class MainViewModel {
             info = info,
             pages = emptyList(),
             loading = true,
-            continuous = System.getenv("EHV_READER_CONTINUOUS") == "1",
+            mode = when (System.getenv("EHV_READER_MODE")?.lowercase()) {
+                "double" -> ReaderMode.DOUBLE
+                "continuous" -> ReaderMode.CONTINUOUS
+                else -> if (System.getenv("EHV_READER_CONTINUOUS") == "1") {
+                    ReaderMode.CONTINUOUS
+                } else {
+                    ReaderMode.SINGLE
+                }
+            },
+            direction = if (System.getenv("EHV_READER_DIRECTION")?.equals("rtl", true) == true) {
+                ReaderDirection.RTL
+            } else {
+                ReaderDirection.LTR
+            },
         )
         scope.launch {
             val pages = withContext(Dispatchers.IO) { loadReaderPages(info) }
@@ -322,13 +347,16 @@ class MainViewModel {
             val saved = DesktopBootstrap.get().settings().getInt(progressKey(info.gid), 0)
             val index = saved.coerceIn(0, pages.lastIndex)
             logger.info("reader opened: gid={}, pages={}, index={}", info.gid, pages.size, index)
+            logger.info("reader mode={}, direction={}", readerState?.mode, readerState?.direction)
             withContext(Dispatchers.Swing) {
                 readerState = ReaderUiState(
                     info = info,
                     pages = pages,
                     index = index,
                     loading = true,
-                    continuous = readerState?.continuous ?: false,
+                    mode = readerState?.mode ?: ReaderMode.SINGLE,
+                    direction = readerState?.direction ?: ReaderDirection.LTR,
+                    fitMode = readerState?.fitMode ?: ReaderFitMode.FIT,
                 )
             }
             loadReaderPage(index)
@@ -337,22 +365,26 @@ class MainViewModel {
 
     fun readerNext() {
         val state = readerState ?: return
+        val step = if (state.mode == ReaderMode.DOUBLE) 2 else 1
         if (state.index < state.pages.lastIndex) {
-            loadReaderPage(state.index + 1)
+            val target = (state.index + step).coerceAtMost(state.pages.lastIndex)
+            loadReaderPage(target)
         }
     }
 
     fun readerPrev() {
         val state = readerState ?: return
+        val step = if (state.mode == ReaderMode.DOUBLE) 2 else 1
         if (state.index > 0) {
-            loadReaderPage(state.index - 1)
+            val target = (state.index - step).coerceAtLeast(0)
+            loadReaderPage(target)
         }
     }
 
     fun readerGoTo(index: Int) {
         val state = readerState ?: return
         if (index in state.pages.indices && index != state.index) {
-            if (state.continuous) {
+            if (state.mode == ReaderMode.CONTINUOUS) {
                 saveReaderProgress(index)
             } else {
                 loadReaderPage(index)
@@ -371,12 +403,30 @@ class MainViewModel {
 
     fun toggleReaderContinuous() {
         val state = readerState ?: return
-        val continuous = !state.continuous
-        logger.info("reader continuous={}", continuous)
-        readerState = state.copy(continuous = continuous)
-        if (!continuous) {
+        val next = if (state.mode == ReaderMode.CONTINUOUS) ReaderMode.SINGLE else ReaderMode.CONTINUOUS
+        logger.info("reader mode={}", next)
+        readerState = state.copy(mode = next)
+        if (next != ReaderMode.CONTINUOUS) {
             loadReaderPage(state.index)
         }
+    }
+
+    fun cycleReaderMode() {
+        val state = readerState ?: return
+        val modes = ReaderMode.entries
+        val next = modes[(state.mode.ordinal + 1) % modes.size]
+        logger.info("reader mode={}", next)
+        readerState = state.copy(mode = next)
+        if (next != ReaderMode.CONTINUOUS) {
+            loadReaderPage(state.index)
+        }
+    }
+
+    fun toggleReaderDirection() {
+        val state = readerState ?: return
+        val next = if (state.direction == ReaderDirection.LTR) ReaderDirection.RTL else ReaderDirection.LTR
+        logger.info("reader direction={}", next)
+        readerState = state.copy(direction = next)
     }
 
     fun cycleReaderFitMode() {
