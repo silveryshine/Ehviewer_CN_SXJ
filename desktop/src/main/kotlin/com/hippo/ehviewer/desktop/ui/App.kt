@@ -1,6 +1,5 @@
 package com.hippo.ehviewer.desktop.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,23 +32,15 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.client.data.GalleryInfo
-import com.hippo.ehviewer.desktop.DesktopBootstrap
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.Request
-import java.util.concurrent.ConcurrentHashMap
+import com.hippo.ehviewer.dao.DownloadInfo
 
 @Composable
 fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
@@ -269,26 +260,6 @@ private fun GalleryCard(info: GalleryInfo, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Thumbnail(url: String?, modifier: Modifier = Modifier) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, url) {
-        value = url?.let { ThumbnailLoader.load(it) }
-    }
-    Box(modifier.background(Color(0xFF303030)), contentAlignment = Alignment.Center) {
-        val image = bitmap
-        if (image != null) {
-            Image(
-                bitmap = image,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
-        } else {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        }
-    }
-}
-
-@Composable
 private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
     val state = viewModel.detailState
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -327,9 +298,29 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+                val download = viewModel.detailDownload
+                val downloadState = download?.state
+                val downloadLabel = when {
+                    downloadState == DownloadInfo.STATE_DOWNLOAD && (download?.total ?: 0) > 0 ->
+                        "下载中 ${download?.downloaded ?: 0}/${download?.total ?: 0}"
+                    downloadState == DownloadInfo.STATE_DOWNLOAD -> "下载中"
+                    downloadState == DownloadInfo.STATE_WAIT -> "等待中"
+                    downloadState == DownloadInfo.STATE_FINISH -> "已下载"
+                    downloadState == DownloadInfo.STATE_FAILED -> "重试下载"
+                    downloadState == DownloadInfo.STATE_UPDATE -> "更新"
+                    downloadState == DownloadInfo.GOTO_NEW -> "下载新版本"
+                    else -> "下载"
+                }
+                val downloadEnabled = downloadState == null
+                        || downloadState == DownloadInfo.STATE_INVALID
+                        || downloadState == DownloadInfo.STATE_FAILED
+                        || downloadState == DownloadInfo.STATE_UPDATE
+                        || downloadState == DownloadInfo.GOTO_NEW
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {}, enabled = false) { Text("阅读（Phase 4）") }
-                    Button(onClick = { viewModel.download(detail) }) { Text("下载") }
+                    Button(onClick = { viewModel.download(detail) }, enabled = downloadEnabled) {
+                        Text(downloadLabel)
+                    }
                 }
             }
         }
@@ -339,27 +330,4 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
 @Composable
 private fun CenterBox(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
-}
-
-private object ThumbnailLoader {
-    private val cache = ConcurrentHashMap<String, ImageBitmap>()
-
-    suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        cache[url]?.let { return@withContext it }
-        try {
-            val request = Request.Builder()
-                .url(url)
-                .header("Referer", "https://e-hentai.org/")
-                .build()
-            DesktopBootstrap.get().http().imageClient().newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val bytes = response.body()?.bytes() ?: return@withContext null
-                val bitmap = org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-                cache[url] = bitmap
-                bitmap
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
 }

@@ -30,17 +30,20 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun DownloadsPane(viewModel: MainViewModel) {
     val state = viewModel.downloadsState
+    val active = state.items.filter { it.state != DownloadInfo.STATE_FINISH }
+    val finished = state.items.filter { it.state == DownloadInfo.STATE_FINISH }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("下载记录 · ${state.items.size}", style = MaterialTheme.typography.titleMedium)
+            Text("下载记录", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
             Button(onClick = viewModel::loadDownloads) { Text("刷新") }
         }
         Text(
-            "下载引擎（Phase 2）尚未接入；这里显示导入或已有的下载记录。",
+            "下载引擎（Phase 2）已接入；关闭窗口会隐藏到托盘并继续下载。",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
@@ -55,15 +58,20 @@ fun DownloadsPane(viewModel: MainViewModel) {
             }
 
             state.items.isEmpty() -> CenterBox {
-                Text("没有下载记录。可在「设置 → Android 数据导入」导入 eh.export.db。")
+                Text("没有下载记录。可在详情页点“下载”，或在设置中导入 eh.export.db。")
             }
 
             else -> LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(state.items, key = { it.gid }) { info ->
-                    DownloadRow(info, viewModel)
+                if (active.isNotEmpty()) {
+                    item { SectionHeader("下载中 · ${active.size}") }
+                    items(active, key = { it.gid }) { info -> DownloadRow(info, viewModel) }
+                }
+                if (finished.isNotEmpty()) {
+                    item { SectionHeader("已下载 · ${finished.size}") }
+                    items(finished, key = { it.gid }) { info -> DownloadRow(info, viewModel) }
                 }
             }
         }
@@ -71,12 +79,26 @@ fun DownloadsPane(viewModel: MainViewModel) {
 }
 
 @Composable
+private fun SectionHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(start = 6.dp, top = 10.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
 private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
     Card(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().padding(12.dp),
+            Modifier.fillMaxWidth().padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Thumbnail(
+                info.thumb,
+                Modifier.width(84.dp).height(112.dp),
+            )
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     info.title ?: "(untitled)",
@@ -98,7 +120,11 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
                     Button(onClick = { viewModel.pauseDownload(info.gid) }) { Text("暂停") }
                 }
 
-                DownloadInfo.STATE_WAIT, DownloadInfo.STATE_FAILED -> {
+                DownloadInfo.STATE_WAIT -> {
+                    Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
+                }
+
+                DownloadInfo.STATE_FAILED -> {
                     Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
                 }
             }

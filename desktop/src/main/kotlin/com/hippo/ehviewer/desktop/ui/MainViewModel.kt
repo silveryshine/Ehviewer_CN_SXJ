@@ -87,6 +87,11 @@ class MainViewModel {
     var downloadsState by mutableStateOf(DownloadsUiState())
         private set
 
+    var detailDownload by mutableStateOf<DownloadInfo?>(null)
+        private set
+
+    private var currentDetailGid: Long? = null
+
     private var detailBackRoute: Route = Route.List
 
     init {
@@ -182,6 +187,18 @@ class MainViewModel {
         detailBackRoute = route
         route = Route.Detail(info)
         detailState = DetailUiState(loading = true)
+        currentDetailGid = info.gid
+        detailDownload = null
+        scope.launch {
+            val download = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().get(info.gid)
+            }
+            withContext(Dispatchers.Swing) {
+                if (currentDetailGid == info.gid) {
+                    detailDownload = download
+                }
+            }
+        }
         scope.launch {
             runCatching {
                 request<GalleryDetail>(
@@ -205,6 +222,8 @@ class MainViewModel {
 
     fun backToList() {
         detailState = null
+        currentDetailGid = null
+        detailDownload = null
         route = detailBackRoute
     }
 
@@ -240,6 +259,9 @@ class MainViewModel {
             logger.info("downloads loaded: {} items", items.size)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
+                currentDetailGid?.let { gid ->
+                    detailDownload = items.firstOrNull { it.gid == gid }
+                }
             }
         }
     }
@@ -251,6 +273,9 @@ class MainViewModel {
             }
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
+                currentDetailGid?.let { gid ->
+                    detailDownload = items.firstOrNull { it.gid == gid }
+                }
             }
         }
     }
