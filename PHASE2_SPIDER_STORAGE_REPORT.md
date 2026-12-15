@@ -31,7 +31,7 @@
 
 ## 尚未覆盖（下一步）
 
-1. **CBOR 头部**：Android 端已有 `CborSpiderHeader`，core 目前只读文本格式；需要补 Java 版 CBOR 解析，才能读新版 Android 写出的 `.ehviewer`。
+1. **CBOR 头部**：已在 `PHASE2_SPIDER_CBOR_REPORT.md` 补齐（只读 gid/token，不解析 pTokenMap）。
 2. **阅读缓存**：`SpiderDen` 的 read cache（BeerBelly）未迁；当前只做下载目录。
 3. **SpiderQueen 本体**：
    - 去掉 `Image` / `GalleryPageView` / `GalleryProvider` / `GalleryProvider2` 的阅读器耦合，改成“页字节流 + 回调”；

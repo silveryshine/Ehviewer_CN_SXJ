@@ -55,6 +55,31 @@ public class SpiderInfo {
         return readFromFile(file, false);
     }
 
+    /**
+     * 从 CBOR 头读取 gid/token（不加载 pTokenMap），用于新版 Android 写出的 .ehviewer。
+     */
+    public static SpiderInfo readCborHeader(StorageRef file) {
+        if (file == null || !file.exists()) {
+            return null;
+        }
+        try (InputStream is = file.openInputStream()) {
+            return readCborHeader(is);
+        } catch (IOException | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    public static SpiderInfo readCborHeader(InputStream is) {
+        CborSpiderHeader.Fields fields = CborSpiderHeader.read(is);
+        if (fields == null) {
+            return null;
+        }
+        SpiderInfo spiderInfo = new SpiderInfo();
+        spiderInfo.gid = fields.gid;
+        spiderInfo.token = fields.token;
+        return spiderInfo;
+    }
+
     private static SpiderInfo readFromFile(StorageRef file, boolean includePTokens) {
         if (file == null || !file.exists()) {
             return null;
