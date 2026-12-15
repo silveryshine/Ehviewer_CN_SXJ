@@ -41,6 +41,21 @@ reader page 3 decoded=true size=22
   - 底部滑杆与翻页按钮；
   - `FocusRequester` + `onPreviewKeyEvent` 处理键盘。
 
+## 鼠标/滚轮翻页
+
+- 点击画面左半 → 上一页；
+- 点击右半 → 下一页；
+- 滚轮向下 → 下一页，向上 → 上一页（250ms 防抖）；
+- 翻页后自动把键盘焦点还给阅读器。
+
+验证：
+
+```
+index=3
+滚轮向下 -> reader page 4 decoded=true
+点击右半 -> reader page 5 decoded=true
+```
+
 ## 已知限制
 
 1. **仅本地**：未下载的画廊不能在线阅读；

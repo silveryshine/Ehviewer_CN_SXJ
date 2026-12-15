@@ -3,6 +3,7 @@ package com.hippo.ehviewer.desktop.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,14 +35,19 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun ReaderPane(viewModel: MainViewModel) {
     val state = viewModel.readerState ?: return
     val focusRequester = remember { FocusRequester() }
+    var lastWheelAt by remember { mutableStateOf(0L) }
 
     LaunchedEffect(Unit) {
         focusRequester.requestFocus()
@@ -96,6 +102,36 @@ fun ReaderPane(viewModel: MainViewModel) {
                 contentScale = ContentScale.Fit,
             )
         }
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onPointerEvent(PointerEventType.Scroll) { event ->
+                    val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                    if (delta == 0f) {
+                        return@onPointerEvent
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now - lastWheelAt < 250) {
+                        return@onPointerEvent
+                    }
+                    lastWheelAt = now
+                    if (delta > 0) viewModel.readerNext() else viewModel.readerPrev()
+                    focusRequester.requestFocus()
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        if (state.pages.isNotEmpty()) {
+                            if (offset.x < size.width / 2f) {
+                                viewModel.readerPrev()
+                            } else {
+                                viewModel.readerNext()
+                            }
+                            focusRequester.requestFocus()
+                        }
+                    }
+                },
+        )
 
         if (state.loading) {
             CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -170,7 +206,7 @@ fun ReaderPane(viewModel: MainViewModel) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "←/A 上一页 · →/D/空格 下一页 · Home/End 首尾 · Esc 返回",
+                "←/A 上一页 · →/D/空格 下一页 · Home/End 首尾 · Esc 返回 · 点击左右/滚轮翻页",
                 color = Color(0xFFBBBBBB),
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
