@@ -46,6 +46,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var message by remember { mutableStateOf<String?>(null) }
     var fileWins by remember { mutableStateOf(false) }
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
+    var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     val loggedIn = platform.cookieCount("e-hentai.org") > 0
 
     LaunchedEffect(Unit) {
@@ -98,6 +99,17 @@ fun SettingsPane(viewModel: MainViewModel) {
                     message = "下载目录已更新：$downloadDir"
                 }
             }) { Text("选择目录") }
+        }
+
+        SettingsSection("缩略图缓存") {
+            Text(formatSize(thumbCacheSize), style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = {
+                scope.launch {
+                    ThumbnailLoader.clear()
+                    thumbCacheSize = ThumbnailLoader.cacheSizeBytes()
+                    message = "缩略图缓存已清空"
+                }
+            }) { Text("清空缓存") }
         }
 
         SettingsSection("账号") {
@@ -165,6 +177,13 @@ private fun SettingsSection(title: String, content: @Composable () -> Unit) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         content()
     }
+}
+
+private fun formatSize(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    return String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
 }
 
 private fun chooseDirectory(): File? {

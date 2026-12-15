@@ -135,6 +135,7 @@ public final class SpikeCli {
                         + " token=" + info.token
                         + " state=" + info.state
                         + " progress=" + info.downloaded + "/" + info.total
+                        + " thumb=" + info.thumb
                         + " title=" + info.title);
             }
             System.exit(0);
