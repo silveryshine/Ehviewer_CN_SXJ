@@ -15,7 +15,9 @@ import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
+import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
+import com.hippo.ehviewer.spider.SpiderDen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,6 +90,9 @@ class MainViewModel {
         private set
 
     var detailDownload by mutableStateOf<DownloadInfo?>(null)
+        private set
+
+    var downloadLabels by mutableStateOf<List<String>>(emptyList())
         private set
 
     private var currentDetailGid: Long? = null
@@ -256,9 +261,13 @@ class MainViewModel {
             val items = withContext(Dispatchers.IO) {
                 engine().getAll()
             }
+            val labels = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
+            }
             logger.info("downloads loaded: {} items", items.size)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
+                downloadLabels = labels
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
                 }
@@ -271,8 +280,12 @@ class MainViewModel {
             val items = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.downloads().getAll()
             }
+            val labels = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
+            }
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
+                downloadLabels = labels
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
                 }
@@ -314,6 +327,52 @@ class MainViewModel {
                 engine().delete(gid)
             }
             refreshDownloads()
+        }
+    }
+
+    fun pauseAllDownloads() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val engine = engine()
+                downloadsState.items
+                    .filter { it.state == DownloadInfo.STATE_DOWNLOAD || it.state == DownloadInfo.STATE_WAIT }
+                    .forEach { engine.pause(it.gid) }
+            }
+            refreshDownloads()
+        }
+    }
+
+    fun resumeAllDownloads() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val engine = engine()
+                downloadsState.items
+                    .filter { it.state == DownloadInfo.STATE_WAIT || it.state == DownloadInfo.STATE_FAILED }
+                    .forEach { engine.resume(it.gid) }
+            }
+            refreshDownloads()
+        }
+    }
+
+    fun clearFinishedDownloads() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val engine = engine()
+                downloadsState.items
+                    .filter { it.state == DownloadInfo.STATE_FINISH }
+                    .forEach { engine.delete(it.gid) }
+            }
+            refreshDownloads()
+        }
+    }
+
+    fun openDownloadFolder(info: DownloadInfo) {
+        scope.launch(Dispatchers.IO) {
+            val platform = DesktopBootstrap.get()
+            val ref = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
+            val path = (ref as? NioStorageRef)?.path
+            val target = path?.takeIf { it.toFile().exists() } ?: platform.currentDownloadDirectory()
+            runCatching { java.awt.Desktop.getDesktop().open(target.toFile()) }
         }
     }
 

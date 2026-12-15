@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v3.2（下载页按下载中/已下载分组 + 封面；详情下载按钮反映实际状态）
+- 状态：v3.4（下载页功能补全完成：筛选/排序/批量/进度/封面/打开目录）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -353,6 +353,7 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [x] `DownloadEngine` 基础版：队列/暂停/继续/删除/进度写库/下载页联动。
 - [x] 托盘 + 关窗继续下载（进程级 `DesktopDownloads`）。
 - [x] 修复下载失败：MPV `eeenope` + 新版详情页预览解析（详情分页兜底 pToken）。
+- [x] 下载页分组/封面/筛选/排序/批量/进度/打开目录。
 - [ ] 全局限速、队列排序、标签 UI、归档下载。
 - [ ] `ArchiverDownloader` + `ArchiveReader`（sevenzipjbinding）。
 - [x] 桌面托盘、后台下载、关闭窗口策略（继续下载，托盘退出结束）。
