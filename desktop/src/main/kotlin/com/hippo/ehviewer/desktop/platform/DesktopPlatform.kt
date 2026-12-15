@@ -16,6 +16,7 @@ import com.hippo.ehviewer.core.repo.Repositories
 import org.slf4j.LoggerFactory
 import java.io.Closeable
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -25,7 +26,7 @@ import java.util.concurrent.TimeUnit
  * Windows 侧平台装配。所有路径在构造时确定，后续设置变化由 UI 更新 Storage 的实现。
  */
 class DesktopPlatform(
-    configDirectory: Path,
+    val configDirectory: Path,
     downloadDirectory: Path,
 ) : Platform, Closeable {
 
@@ -33,7 +34,15 @@ class DesktopPlatform(
     private val cookieStore = SqliteCookieStore(configDirectory.resolve("cookies.db"))
     val repositories = SqliteRepositories(configDirectory.resolve("ehviewer.db"))
     private val httpEngine = DesktopHttpEngine(OkHttpCookieJar(cookieStore))
-    private val storageImpl = NioStorage(downloadDirectory)
+
+    private val initialDownloadDirectory: Path =
+        settingsStore.getString(KEY_DOWNLOAD_DIR, null)?.let { Paths.get(it) } ?: downloadDirectory
+
+    @Volatile
+    private var storageImpl: Storage = NioStorage(initialDownloadDirectory)
+
+    @Volatile
+    private var downloadDirectoryPath: Path = initialDownloadDirectory
     private val imageSupport = SkiaImageSupport()
     private val schedulerImpl = ExecutorScheduler()
     private val notifierImpl = LogNotifier()
@@ -64,6 +73,20 @@ class DesktopPlatform(
     override fun clock(): Clock = Clock { System.currentTimeMillis() }
 
     override fun telemetry(): Telemetry = telemetryImpl
+
+    fun currentDownloadDirectory(): Path = downloadDirectoryPath
+
+    fun updateDownloadDirectory(directory: Path) {
+        settingsStore.putString(KEY_DOWNLOAD_DIR, directory.toAbsolutePath().toString())
+        downloadDirectoryPath = directory
+        storageImpl = NioStorage(directory)
+    }
+
+    fun cookieCount(domain: String): Int = cookieStore.getForDomain(domain).size
+
+    companion object {
+        const val KEY_DOWNLOAD_DIR = "download_location"
+    }
 
     override fun close() {
         schedulerImpl.shutdown()

@@ -9,7 +9,10 @@ import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
+import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
+import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.desktop.DesktopBootstrap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,7 +67,22 @@ class MainViewModel {
     var detailState by mutableStateOf<DetailUiState?>(null)
         private set
 
+    var darkTheme by mutableStateOf(CoreSettings.getDarkTheme())
+        private set
+
+    var gallerySite by mutableStateOf(CoreSettings.getGallerySite())
+        private set
+
+    init {
+        when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
+            "settings" -> route = Route.Settings
+            "favorites" -> loadFavorites()
+            "local-favorites" -> loadLocalFavorites()
+        }
+    }
+
     fun loadHome() {
+        route = Route.List
         loadList("首页", ListUrlBuilder().build(), append = false)
     }
 
@@ -87,7 +105,46 @@ class MainViewModel {
 
     fun loadMore() {
         val href = listState.nextHref ?: return
-        loadList(listState.title, href, append = true)
+        if (route == Route.Favorites) {
+            if (listState.title.contains("本地")) return
+            loadFavoritesUrl(href, append = true)
+        } else {
+            loadList(listState.title, href, append = true)
+        }
+    }
+
+    fun loadFavorites() {
+        route = Route.Favorites
+        logger.info("favorites requested")
+        if (!CoreSettings.isLogin()) {
+            listState = ListUiState(title = "收藏（云端）", error = "未登录：请先写入 Cookie")
+            return
+        }
+        loadFavoritesUrl(EhUrl.getFavoritesUrl(), append = false)
+    }
+
+    fun loadLocalFavorites() {
+        route = Route.Favorites
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.localFavorites().getAll().map { it as GalleryInfo }
+            }
+            withContext(Dispatchers.Swing) {
+                listState = ListUiState(title = "收藏（本地）", items = items)
+            }
+        }
+    }
+
+    fun updateDarkTheme(value: Boolean) {
+        CoreSettings.setDarkTheme(value)
+        darkTheme = value
+    }
+
+    fun updateGallerySite(site: Int) {
+        if (gallerySite == site) return
+        CoreSettings.setGallerySite(site)
+        gallerySite = site
+        loadHome()
     }
 
     fun openDetail(info: GalleryInfo) {
@@ -121,6 +178,43 @@ class MainViewModel {
     fun showPlaceholder(route: Route) {
         this.route = route
         detailState = null
+        logger.info("route -> {}", route)
+    }
+
+    private fun loadFavoritesUrl(url: String, append: Boolean) {
+        scope.launch {
+            withContext(Dispatchers.Swing) {
+                listState = listState.copy(
+                    title = "收藏（云端）",
+                    loading = true,
+                    error = null,
+                    items = if (append) listState.items else emptyList(),
+                )
+            }
+            runCatching {
+                request<FavoritesParser.Result>(EhClient.METHOD_GET_FAVORITES, url, false)
+            }.onSuccess { result ->
+                logger.info("favorites loaded: items={}, pages={}, next={}",
+                    result.galleryInfoList?.size ?: 0, result.pages, result.nextHref != null)
+                withContext(Dispatchers.Swing) {
+                    val merged = if (append) listState.items + result.galleryInfoList else result.galleryInfoList
+                    listState = listState.copy(
+                        loading = false,
+                        items = merged,
+                        nextHref = result.nextHref?.takeIf { it.isNotBlank() },
+                        pages = result.pages,
+                    )
+                }
+            }.onFailure { error ->
+                logger.error("favorites failed: {}", error.toString())
+                withContext(Dispatchers.Swing) {
+                    listState = listState.copy(
+                        loading = false,
+                        error = error.message ?: error.javaClass.simpleName,
+                    )
+                }
+            }
+        }
     }
 
     private fun loadList(title: String, url: String, append: Boolean) {

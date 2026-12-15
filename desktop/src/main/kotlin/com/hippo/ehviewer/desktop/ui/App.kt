@@ -26,6 +26,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,19 +56,19 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
     var query by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        if (viewModel.listState.items.isEmpty()) {
+        if (viewModel.route == Route.List && viewModel.listState.items.isEmpty()) {
             viewModel.loadHome()
         }
     }
 
-    MaterialTheme {
+    MaterialTheme(colorScheme = if (viewModel.darkTheme) darkColorScheme() else lightColorScheme()) {
         Surface(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxSize()) {
                 Sidebar(
                     route = viewModel.route,
                     onHome = viewModel::loadHome,
                     onPopular = viewModel::loadPopular,
-                    onFavorites = { viewModel.showPlaceholder(Route.Favorites) },
+                    onFavorites = viewModel::loadFavorites,
                     onDownloads = { viewModel.showPlaceholder(Route.Downloads) },
                     onSettings = { viewModel.showPlaceholder(Route.Settings) },
                 )
@@ -78,7 +80,8 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         onRefresh = viewModel::loadHome,
                     )
                     when (val route = viewModel.route) {
-                        Route.List, Route.Popular -> GalleryListPane(viewModel)
+                        Route.List, Route.Popular, Route.Favorites -> GalleryListPane(viewModel)
+                        Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
                         else -> PlaceholderPane(route)
                     }
@@ -172,6 +175,15 @@ private fun TopBar(
 private fun GalleryListPane(viewModel: MainViewModel) {
     val state = viewModel.listState
     Column(Modifier.fillMaxSize()) {
+        if (viewModel.route == Route.Favorites) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = viewModel::loadFavorites) { Text("云端收藏") }
+                Button(onClick = viewModel::loadLocalFavorites) { Text("本地收藏") }
+            }
+        }
         val pageInfo = if (state.pages > 0) "  ·  ${state.pages} 页" else ""
         Text(
             state.title + pageInfo,

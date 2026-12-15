@@ -14,6 +14,7 @@ public final class CoreSettings {
     public static final String KEY_GALLERY_SITE = "gallery_site";
     public static final String KEY_SHOW_GALLERY_PAGES = "show_gallery_pages";
     public static final String KEY_SAVE_PARSE_ERROR_BODY = "save_parse_error_body";
+    public static final String KEY_DARK_THEME = "dark_theme";
 
     private static final boolean DEFAULT_FIX_THUMB_URL = false;
     private static final boolean DEFAULT_SHOW_TAG_TRANSLATIONS = true;
@@ -30,6 +31,7 @@ public final class CoreSettings {
     private static volatile boolean login;
     private static volatile boolean showGalleryPages = false;
     private static volatile boolean saveParseErrorBody = false;
+    private static volatile boolean darkTheme = false;
     private static volatile EventPaneListener eventPaneListener;
 
     public interface EventPaneListener {
@@ -150,5 +152,19 @@ public final class CoreSettings {
 
     public static void onParseError(Throwable t) {
         // 预留：桌面端可接日志/Sentry；当前不落盘。
+    }
+
+    public static boolean getDarkTheme() {
+        KeyValueStore s = store;
+        return s == null ? darkTheme : s.getBoolean(KEY_DARK_THEME, false);
+    }
+
+    public static void setDarkTheme(boolean value) {
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putBoolean(KEY_DARK_THEME, value);
+        } else {
+            darkTheme = value;
+        }
     }
 }
