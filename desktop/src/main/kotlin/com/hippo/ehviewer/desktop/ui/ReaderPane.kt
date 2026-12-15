@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,19 +37,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.WindowPlacement
+import com.hippo.ehviewer.desktop.LocalWindowState
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -58,7 +66,29 @@ fun ReaderPane(viewModel: MainViewModel) {
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.index)
+    val windowState = LocalWindowState.current
     var lastWheelAt by remember { mutableStateOf(0L) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var zoom by remember(state.index, state.fitMode) { mutableStateOf(1f) }
+    var pan by remember(state.index, state.fitMode) { mutableStateOf(Offset.Zero) }
+
+    fun setFullscreen(value: Boolean) {
+        fullscreen = value
+        windowState?.placement = if (value) WindowPlacement.Fullscreen else WindowPlacement.Floating
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            windowState?.placement = WindowPlacement.Floating
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (System.getenv("EHV_READER_FULLSCREEN") == "1") {
+            kotlinx.coroutines.delay(800)
+            setFullscreen(true)
+        }
+    }
 
     LaunchedEffect(state.continuous) {
         focusRequester.requestFocus()
@@ -144,6 +174,16 @@ fun ReaderPane(viewModel: MainViewModel) {
                         true
                     }
 
+                    Key.F11, Key.F -> {
+                        setFullscreen(!fullscreen)
+                        true
+                    }
+
+                    Key.M -> {
+                        viewModel.cycleReaderFitMode()
+                        true
+                    }
+
                     else -> false
                 }
             },
@@ -161,11 +201,26 @@ fun ReaderPane(viewModel: MainViewModel) {
         } else {
             val image = state.bitmap
             if (image != null) {
+                val imageScale = when (state.fitMode) {
+                    ReaderFitMode.FIT -> ContentScale.Fit
+                    ReaderFitMode.WIDTH -> ContentScale.FillWidth
+                    ReaderFitMode.HEIGHT -> ContentScale.FillHeight
+                    ReaderFitMode.ORIGINAL -> ContentScale.None
+                }
                 Image(
                     bitmap = image,
                     contentDescription = null,
-                    modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
-                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 52.dp, bottom = 84.dp)
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = pan.x
+                            translationY = pan.y
+                            transformOrigin = TransformOrigin.Center
+                        },
+                    contentScale = imageScale,
                 )
             }
 
@@ -177,6 +232,14 @@ fun ReaderPane(viewModel: MainViewModel) {
                         if (delta == 0f) {
                             return@onPointerEvent
                         }
+                        if (event.keyboardModifiers.isCtrlPressed) {
+                            zoom = (zoom * if (delta > 0) 1.15f else 1f / 1.15f).coerceIn(1f, 8f)
+                            if (zoom <= 1f) {
+                                pan = Offset.Zero
+                            }
+                            focusRequester.requestFocus()
+                            return@onPointerEvent
+                        }
                         val now = System.currentTimeMillis()
                         if (now - lastWheelAt < 250) {
                             return@onPointerEvent
@@ -185,8 +248,32 @@ fun ReaderPane(viewModel: MainViewModel) {
                         if (delta > 0) viewModel.readerNext() else viewModel.readerPrev()
                         focusRequester.requestFocus()
                     }
+                    .pointerInput(state.index, state.fitMode) {
+                        detectTransformGestures { _, panChange, zoomChange, _ ->
+                            zoom = (zoom * zoomChange).coerceIn(1f, 8f)
+                            pan += panChange
+                            val maxX = size.width * (zoom - 1f) / 2f
+                            val extraY = if (state.fitMode == ReaderFitMode.WIDTH ||
+                                state.fitMode == ReaderFitMode.ORIGINAL
+                            ) size.height * 0.5f else 0f
+                            val maxY = size.height * (zoom - 1f) / 2f + extraY
+                            pan = Offset(
+                                pan.x.coerceIn(-maxX, maxX),
+                                pan.y.coerceIn(-maxY, maxY),
+                            )
+                            if (zoom <= 1f) {
+                                pan = Offset.Zero
+                            }
+                        }
+                    }
                     .pointerInput(Unit) {
-                        detectTapGestures { offset ->
+                        detectTapGestures(
+                            onDoubleTap = {
+                                zoom = if (zoom > 1f) 1f else 2.5f
+                                pan = Offset.Zero
+                                focusRequester.requestFocus()
+                            },
+                        ) { offset ->
                             if (state.pages.isNotEmpty()) {
                                 if (offset.x < size.width / 2f) {
                                     viewModel.readerPrev()
@@ -229,6 +316,14 @@ fun ReaderPane(viewModel: MainViewModel) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            Button(onClick = viewModel::cycleReaderFitMode) {
+                Text(state.fitMode.label)
+            }
+            Spacer(Modifier.width(6.dp))
+            Button(onClick = { setFullscreen(!fullscreen) }) {
+                Text(if (fullscreen) "退出全屏" else "全屏")
+            }
+            Spacer(Modifier.width(6.dp))
             Button(onClick = viewModel::toggleReaderContinuous) {
                 Text(if (state.continuous) "单页" else "连续")
             }
@@ -286,9 +381,9 @@ fun ReaderPane(viewModel: MainViewModel) {
             Spacer(Modifier.height(4.dp))
             Text(
                 if (state.continuous) {
-                    "连续模式 · 滚轮滚动 · ←/→ 上下页 · C 切单页 · Esc 返回"
+                    "连续模式 · 滚轮滚动 · ←/→ 上下页 · C 切单页 · F11 全屏 · Esc 返回"
                 } else {
-                    "单页模式 · ←/A · →/D/空格 · Home/End · Esc · C 连续 · 点击左右/滚轮翻页"
+                    "单页 · ←/→ 翻页 · Ctrl+滚轮缩放 · 拖动平移 · 双击缩放 · M 适应 · C 连续 · F11 全屏"
                 },
                 color = Color(0xFFBBBBBB),
                 style = MaterialTheme.typography.labelSmall,

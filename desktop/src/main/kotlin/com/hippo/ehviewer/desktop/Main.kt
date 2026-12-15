@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.desktop
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +51,9 @@ fun main() {
             state = windowState,
             title = "EhViewer Desktop",
         ) {
-            App()
+            CompositionLocalProvider(LocalWindowState provides windowState) {
+                App()
+            }
         }
     }
 }
