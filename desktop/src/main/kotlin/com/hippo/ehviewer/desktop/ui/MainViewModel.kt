@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.hippo.ehviewer.client.EhClient
+import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.data.GalleryDetail
@@ -22,6 +23,7 @@ import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.spider.SpiderQueen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +70,7 @@ data class DownloadsUiState(
     val error: String? = null,
 )
 
-data class ReaderPage(val index: Int, val file: StorageRef)
+data class ReaderPage(val index: Int, val file: StorageRef?)
 
 enum class ReaderFitMode(val label: String) {
     FIT("适应"),
@@ -98,6 +100,7 @@ data class ReaderUiState(
     val mode: ReaderMode = ReaderMode.SINGLE,
     val direction: ReaderDirection = ReaderDirection.LTR,
     val fitMode: ReaderFitMode = ReaderFitMode.FIT,
+    val online: Boolean = false,
 )
 
 /**
@@ -144,6 +147,7 @@ class MainViewModel {
 
     private var readerJob: Job? = null
     private var readerGeneration = 0
+    private var readerQueen: SpiderQueen? = null
     private val readerCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ImageBitmap>?): Boolean =
@@ -174,6 +178,18 @@ class MainViewModel {
                         }
                 }
                 item?.let { openReader(it) }
+            }
+            "online" -> scope.launch {
+                val gid = System.getenv("EHV_ONLINE_GID")?.toLongOrNull() ?: return@launch
+                val token = System.getenv("EHV_ONLINE_TOKEN") ?: return@launch
+                val detail = withContext(Dispatchers.IO) {
+                    EhEngine.getGalleryDetail(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(gid, token),
+                    )
+                }
+                openReader(detail, detail)
             }
             "detail" -> {
                 loadHome()
@@ -301,10 +317,12 @@ class MainViewModel {
         route = detailBackRoute
     }
 
-    fun openReader(info: GalleryInfo) {
+    fun openReader(info: GalleryInfo, detail: GalleryDetail? = null) {
         val backRoute = route
         route = Route.Reader(info, backRoute)
         readerJob?.cancel()
+        readerQueen?.close()
+        readerQueen = null
         readerGeneration++
         val generation = readerGeneration
         readerCache.clear()
@@ -330,24 +348,41 @@ class MainViewModel {
             },
         )
         scope.launch {
-            val pages = withContext(Dispatchers.IO) { loadReaderPages(info) }
+            val localPages = withContext(Dispatchers.IO) { loadReaderPages(info) }
             if (generation != readerGeneration) {
                 return@launch
             }
-            if (pages.isEmpty()) {
+            val localByIndex = localPages.associateBy { it.index }
+            val total = if (info.pages > 0) {
+                info.pages
+            } else if (localPages.isNotEmpty()) {
+                localPages.last().index + 1
+            } else {
+                0
+            }
+            if (total <= 0) {
                 withContext(Dispatchers.Swing) {
                     readerState = ReaderUiState(
                         info = info,
                         pages = emptyList(),
-                        error = "没有本地图片，请先下载这个画廊",
+                        error = "没有本地图片，且不知道总页数，无法在线阅读",
                     )
                 }
                 return@launch
             }
+            val pages = (0 until total).map { index -> ReaderPage(index, localByIndex[index]?.file) }
+            val online = pages.any { it.file == null }
+            if (online) {
+                val platform = DesktopBootstrap.get()
+                val queen = SpiderQueen(platform.storage(), info, platform.http().client())
+                detail?.let { queen.setDetail(it) }
+                readerQueen = queen
+            }
             val saved = DesktopBootstrap.get().settings().getInt(progressKey(info.gid), 0)
             val index = saved.coerceIn(0, pages.lastIndex)
             logger.info("reader opened: gid={}, pages={}, index={}", info.gid, pages.size, index)
-            logger.info("reader mode={}, direction={}", readerState?.mode, readerState?.direction)
+            logger.info("reader mode={}, direction={}, online={}",
+                readerState?.mode, readerState?.direction, online)
             withContext(Dispatchers.Swing) {
                 readerState = ReaderUiState(
                     info = info,
@@ -357,6 +392,7 @@ class MainViewModel {
                     mode = readerState?.mode ?: ReaderMode.SINGLE,
                     direction = readerState?.direction ?: ReaderDirection.LTR,
                     fitMode = readerState?.fitMode ?: ReaderFitMode.FIT,
+                    online = online,
                 )
             }
             loadReaderPage(index)
@@ -449,6 +485,8 @@ class MainViewModel {
     fun closeReader() {
         val backRoute = (route as? Route.Reader)?.backRoute ?: Route.Downloads
         readerJob?.cancel()
+        readerQueen?.close()
+        readerQueen = null
         readerGeneration++
         readerCache.clear()
         readerPageBitmaps.clear()
@@ -529,6 +567,9 @@ class MainViewModel {
 
     private fun preloadReaderPages(index: Int) {
         val state = readerState ?: return
+        if (state.online) {
+            return
+        }
         val generation = readerGeneration
         for (offset in intArrayOf(1, -1, 2, -2)) {
             val target = index + offset
@@ -544,8 +585,7 @@ class MainViewModel {
         }
     }
 
-    private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {
-        val platform = DesktopBootstrap.get()
+    private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {        val platform = DesktopBootstrap.get()
         val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return emptyList()
         val children = dir.children() ?: return emptyList()
         val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
@@ -562,7 +602,9 @@ class MainViewModel {
 
     private fun decodeReaderPage(page: ReaderPage): ImageBitmap? {
         return try {
-            val bytes = page.file.openInputStream().use { it.readBytes() }
+            val bytes = page.file?.openInputStream()?.use { it.readBytes() }
+                ?: readerQueen?.fetchPageBytes(page.index)
+                ?: return null
             org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
         } catch (e: Exception) {
             null

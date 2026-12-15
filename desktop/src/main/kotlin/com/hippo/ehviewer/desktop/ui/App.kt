@@ -318,10 +318,10 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                         || downloadState == DownloadInfo.STATE_UPDATE
                         || downloadState == DownloadInfo.GOTO_NEW
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val readable = downloadState == DownloadInfo.STATE_FINISH
-                    Button(onClick = { viewModel.openReader(detail) }, enabled = readable) {
-                        Text(if (readable) "阅读" else "阅读（未下载）")
-                    }
+                    Button(
+                        onClick = { viewModel.openReader(detail, detail) },
+                        enabled = detail.pages > 0,
+                    ) { Text("阅读") }
                     Button(onClick = { viewModel.download(detail) }, enabled = downloadEnabled) {
                         Text(downloadLabel)
                     }

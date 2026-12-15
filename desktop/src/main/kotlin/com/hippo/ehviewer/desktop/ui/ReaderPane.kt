@@ -345,6 +345,12 @@ fun ReaderPane(viewModel: MainViewModel) {
             Button(onClick = viewModel::toggleReaderDirection) {
                 Text(state.direction.label)
             }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (state.online) "在线" else "本地",
+                color = Color(0xFFBBBBBB),
+                style = MaterialTheme.typography.labelSmall,
+            )
             Spacer(Modifier.width(8.dp))
             Text(
                 "${state.index + 1} / ${state.pages.size}",
