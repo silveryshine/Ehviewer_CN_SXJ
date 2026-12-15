@@ -1,0 +1,75 @@
+package com.hippo.ehviewer.spider;
+
+import com.hippo.ehviewer.client.EhEngine;
+import com.hippo.ehviewer.client.EhRequestBuilder;
+import com.hippo.ehviewer.client.exception.Image509Exception;
+import com.hippo.ehviewer.client.parser.GalleryMultiPageViewerParser;
+import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
+import com.hippo.ehviewer.client.parser.GalleryPageParser;
+
+import java.io.IOException;
+import java.util.List;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+public final class OkHttpPageFetcher implements PageFetcher {
+
+    private static final String[] URL_509_SUFFIX_ARRAY = {"/509.gif", "/509s.gif"};
+
+    private final OkHttpClient mClient;
+
+    public OkHttpPageFetcher(OkHttpClient client) {
+        mClient = client;
+    }
+
+    @Override
+    public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) throws Throwable {
+        return EhEngine.getGalleryPage(null, mClient, pageUrl, gid, galleryToken);
+    }
+
+    @Override
+    public GalleryPageApiParser.Result fetchPageApi(long gid, int index, String pToken,
+                                                    String showKey, String previousPToken) throws Throwable {
+        return EhEngine.getGalleryPageApi(null, mClient, gid, index, pToken, showKey, previousPToken);
+    }
+
+    @Override
+    public byte[] fetchImage(String imageUrl, String referer) throws Throwable {
+        Request request = new EhRequestBuilder(imageUrl, referer).build();
+        try (Response response = mClient.newCall(request).execute()) {
+            if (response.code() == 509) {
+                throw new Image509Exception();
+            }
+            if (!response.isSuccessful() || response.body() == null) {
+                throw new IOException("HTTP " + response.code() + " for " + imageUrl);
+            }
+            return response.body().bytes();
+        }
+    }
+
+    @Override
+    public List<String> fetchPTokens(String url, String referer) throws Throwable {
+        Request request = new EhRequestBuilder(url, referer).build();
+        try (Response response = mClient.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                throw new IOException("HTTP " + response.code() + " for " + url);
+            }
+            String body = response.body().string();
+            if (is509(body)) {
+                throw new Image509Exception();
+            }
+            return GalleryMultiPageViewerParser.parsePToken(body);
+        }
+    }
+
+    private static boolean is509(String body) {
+        for (String suffix : URL_509_SUFFIX_ARRAY) {
+            if (body.contains(suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

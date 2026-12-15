@@ -1,0 +1,398 @@
+package com.hippo.ehviewer.spider;
+
+import com.hippo.ehviewer.client.EhUrl;
+import com.hippo.ehviewer.client.data.GalleryDetail;
+import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.exception.Image509Exception;
+import com.hippo.ehviewer.client.exception.ParseException;
+import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
+import com.hippo.ehviewer.client.parser.GalleryPageParser;
+import com.hippo.ehviewer.core.log.Logs;
+import com.hippo.ehviewer.core.platform.Storage;
+import com.hippo.ehviewer.core.platform.StorageRef;
+import com.hippo.ehviewer.core.util.MimeTypes;
+import com.hippo.ehviewer.core.util.SparseArray;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+
+import okhttp3.OkHttpClient;
+
+/**
+ * core 版 SpiderQueen（下载路径）。
+ *
+ * 保留 pToken 补全、页/图片请求、509、换源、重试、并发写盘与 .ehviewer 持久化；
+ * 阅读解码由 Phase 4 的 reader 负责，不进入 core。
+ */
+public final class SpiderQueen implements AutoCloseable {
+
+    private static final String TAG = "SpiderQueen";
+    private static final Pattern P_TOKEN_PATTERN = Pattern.compile("[0-9a-f]{10}");
+    private static final String[] URL_509_SUFFIX_ARRAY = {"/509.gif", "/509s.gif"};
+    private static final int DEFAULT_THREADS = 3;
+
+    public interface DownloadListener {
+        default void onPageStart(int index, int total) {
+        }
+
+        default void onPageSuccess(int index, int total, StorageRef file) {
+        }
+
+        default void onPageFailure(int index, int total, Throwable error) {
+        }
+
+        default void onFinished(int success, int failed) {
+        }
+    }
+
+    private final GalleryInfo mGalleryInfo;
+    private final Storage mStorage;
+    private final PageFetcher mFetcher;
+    private final SpiderDen mSpiderDen;
+    private final ExecutorService mExecutor;
+
+    private final Object mLock = new Object();
+    private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
+    private final AtomicBoolean mCancelled = new AtomicBoolean(false);
+
+    private volatile SpiderInfo mSpiderInfo;
+    private volatile int mPages;
+
+    public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient) {
+        this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS);
+    }
+
+    public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads) {
+        mStorage = storage;
+        mGalleryInfo = galleryInfo;
+        mFetcher = fetcher;
+        mSpiderDen = new SpiderDen(storage, galleryInfo);
+        mPages = galleryInfo.pages > 0 ? galleryInfo.pages : -1;
+        mExecutor = Executors.newFixedThreadPool(Math.max(1, threads), runnable -> {
+            Thread thread = new Thread(runnable, "spider-queen");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    public int getPages() {
+        if (mPages > 0) {
+            return mPages;
+        }
+        synchronized (mLock) {
+            SpiderInfo info = getSpiderInfoLocked();
+            return info.pages > 0 ? info.pages : mPages;
+        }
+    }
+
+    public void setDetail(GalleryDetail detail) {
+        synchronized (mLock) {
+            if (detail.pages > 0) {
+                mPages = detail.pages;
+            }
+            SpiderInfo info = getSpiderInfoLocked();
+            if (info.pages <= 0) {
+                info.pages = mPages;
+            }
+            SpiderInfo preview = SpiderInfo.getSpiderInfo(detail);
+            if (preview != null && preview.pTokenMap != null) {
+                for (int i = 0; i < preview.pTokenMap.size(); i++) {
+                    int key = preview.pTokenMap.keyAt(i);
+                    String value = preview.pTokenMap.valueAt(i);
+                    if (isValidPToken(value)) {
+                        info.pTokenMap.put(key, value);
+                    }
+                }
+            }
+            persistLocked();
+        }
+    }
+
+    public StorageRef downloadPage(int index) throws Throwable {
+        byte[] data = fetchPageBytes(index);
+        String extension = MimeTypes.extensionFromBytes(data);
+        if (!mSpiderDen.prepareDownloadStorage()) {
+            throw new IOException("Can't prepare download directory");
+        }
+        StorageRef dir = mSpiderDen.getDownloadDir();
+        if (dir == null) {
+            throw new IOException("Download directory is null");
+        }
+        StorageRef file = dir.child(SpiderDen.generateImageFilename(index, extension));
+        try (OutputStream os = file.openOutputStream()) {
+            os.write(data);
+        }
+        return file;
+    }
+
+    public byte[] fetchPageBytes(int index) throws Throwable {
+        String pToken = ensurePToken(index);
+        String pageUrl = EhUrl.getPageUrl(mGalleryInfo.gid, index, pToken);
+
+        boolean sourceReloaded = false;
+        Throwable lastError = null;
+        for (int round = 0; round < 3; round++) {
+            GalleryPageParser.Result result = mFetcher.fetchPage(pageUrl, mGalleryInfo.gid, mGalleryInfo.token);
+            if (is509(result.imageUrl)) {
+                throw new Image509Exception();
+            }
+
+            Set<String> candidates = new LinkedHashSet<>();
+            addCandidate(candidates, result.imageUrl);
+            addCandidate(candidates, result.originImageUrl);
+            byte[] bytes = tryCandidates(candidates, pageUrl, index);
+            if (bytes != null) {
+                return bytes;
+            }
+
+            if (!sourceReloaded && result.skipHathKey != null && !result.skipHathKey.isEmpty()) {
+                sourceReloaded = true;
+                pageUrl = appendNl(pageUrl, result.skipHathKey);
+                continue;
+            }
+
+            if (result.showKey != null) {
+                String previousPToken = index > 0 ? safePToken(index - 1) : null;
+                GalleryPageApiParser.Result api = mFetcher.fetchPageApi(
+                        mGalleryInfo.gid, index, pToken, result.showKey, previousPToken);
+                if (is509(api.imageUrl)) {
+                    throw new Image509Exception();
+                }
+                candidates.clear();
+                addCandidate(candidates, api.imageUrl);
+                addCandidate(candidates, api.otherImageUrl);
+                addCandidate(candidates, api.originImageUrl);
+                bytes = tryCandidates(candidates, pageUrl, index);
+                if (bytes != null) {
+                    return bytes;
+                }
+                if (api.skipHathKey != null && !api.skipHathKey.isEmpty()) {
+                    pageUrl = appendNl(pageUrl, api.skipHathKey);
+                }
+            }
+            break;
+        }
+
+        if (lastError != null) {
+            throw lastError;
+        }
+        throw new ParseException("Can't get image for page " + index, null);
+    }
+
+    private byte[] tryCandidates(Set<String> candidates, String referer, int index) throws Throwable {
+        for (String candidate : candidates) {
+            try {
+                return mFetcher.fetchImage(candidate, referer);
+            } catch (Image509Exception e) {
+                throw e;
+            } catch (Throwable e) {
+                Logs.w(TAG, "Image candidate failed: " + candidate + " page=" + index, e);
+            }
+        }
+        return null;
+    }
+
+    public void downloadAll(DownloadListener listener) {
+        int total = getPages();
+        if (total <= 0) {
+            listener.onFinished(0, 0);
+            return;
+        }
+        mCancelled.set(false);
+        CountDownLatch latch = new CountDownLatch(total);
+        AtomicInteger success = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+
+        for (int index = 0; index < total; index++) {
+            final int page = index;
+            mExecutor.execute(() -> {
+                try {
+                    if (mCancelled.get()) {
+                        return;
+                    }
+                    if (mSpiderDen.contain(page)) {
+                        success.incrementAndGet();
+                        listener.onPageSuccess(page, total, SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page));
+                        return;
+                    }
+                    listener.onPageStart(page, total);
+                    Throwable lastError = null;
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        if (mCancelled.get()) {
+                            return;
+                        }
+                        try {
+                            StorageRef file = downloadPage(page);
+                            success.incrementAndGet();
+                            lastError = null;
+                            listener.onPageSuccess(page, total, file);
+                            break;
+                        } catch (Image509Exception e) {
+                            lastError = e;
+                            sleep(3000L * (attempt + 1));
+                        } catch (Throwable e) {
+                            lastError = e;
+                            break;
+                        }
+                    }
+                    if (lastError != null) {
+                        failed.incrementAndGet();
+                        listener.onPageFailure(page, total, lastError);
+                    }
+                    persist();
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            cancel();
+        }
+        listener.onFinished(success.get(), failed.get());
+    }
+
+    public void cancel() {
+        mCancelled.set(true);
+        mExecutor.shutdownNow();
+    }
+
+    private String ensurePToken(int index) throws ParseException {
+        synchronized (mLock) {
+            SpiderInfo info = getSpiderInfoLocked();
+            String pToken = info.pTokenMap.get(index);
+            if (isValidPToken(pToken)) {
+                return pToken;
+            }
+
+            if (mTriedMultiPageViewer.compareAndSet(false, true)) {
+                try {
+                    String url = EhUrl.getGalleryMultiPageViewerUrl(mGalleryInfo.gid, mGalleryInfo.token);
+                    String referer = EhUrl.getGalleryDetailUrl(mGalleryInfo.gid, mGalleryInfo.token);
+                    List<String> pTokenList = mFetcher.fetchPTokens(url, referer);
+                    for (int i = 0; i < pTokenList.size(); i++) {
+                        String token = pTokenList.get(i);
+                        if (isValidPToken(token) && info.pTokenMap.get(i) == null) {
+                            info.pTokenMap.put(i, token);
+                        }
+                    }
+                    if (info.pages <= 0 && mPages > 0) {
+                        info.pages = mPages;
+                    }
+                    persistLocked();
+                } catch (Throwable e) {
+                    Logs.w(TAG, "Can't get pToken from multi page viewer", e);
+                }
+            }
+
+            pToken = info.pTokenMap.get(index);
+            if (isValidPToken(pToken)) {
+                return pToken;
+            }
+        }
+        throw new ParseException("No pToken for page " + index, null);
+    }
+
+    private String safePToken(int index) {
+        try {
+            return ensurePToken(index);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private SpiderInfo getSpiderInfoLocked() {
+        if (mSpiderInfo != null) {
+            return mSpiderInfo;
+        }
+        SpiderInfo info = SpiderInfo.getSpiderInfo(mGalleryInfo);
+        if (info == null) {
+            info = new SpiderInfo();
+            info.gid = mGalleryInfo.gid;
+            info.token = mGalleryInfo.token;
+            info.pages = mPages;
+            info.pTokenMap = new SparseArray<>(Math.max(mPages, 0));
+        }
+        if (info.pages <= 0 && mPages > 0) {
+            info.pages = mPages;
+        }
+        if (info.pTokenMap == null) {
+            info.pTokenMap = new SparseArray<>(0);
+        }
+        mSpiderInfo = info;
+        return info;
+    }
+
+    private void persist() {
+        synchronized (mLock) {
+            persistLocked();
+        }
+    }
+
+    private void persistLocked() {
+        if (mSpiderInfo != null) {
+            mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen);
+        }
+    }
+
+    private static void addCandidate(Set<String> candidates, String url) {
+        if (url != null && !url.isEmpty()) {
+            candidates.add(url);
+        }
+    }
+
+    private static String appendNl(String url, String skipHathKey) {
+        return url + (url.contains("?") ? "&" : "?") + "nl=" + skipHathKey;
+    }
+
+    private static boolean isValidPToken(String token) {
+        return token != null && P_TOKEN_PATTERN.matcher(token).matches();
+    }
+
+    private static boolean is509(String url) {
+        if (url == null) {
+            return false;
+        }
+        for (String suffix : URL_509_SUFFIX_ARRAY) {
+            if (url.endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String detectExtension(byte[] data) {
+        return MimeTypes.extensionFromBytes(data);
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public String getImageFilename(int index) {
+        return String.format(Locale.US, "%08d", index + 1);
+    }
+
+    @Override
+    public void close() {
+        cancel();
+    }
+}

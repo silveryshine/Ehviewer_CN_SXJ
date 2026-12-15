@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v2.5（Phase 2：SpiderInfo/SpiderDen + CBOR 头完成；SpiderQueen 本体进行中）
+- 状态：v2.8（Phase 2：SpiderQueen 下载路径补齐并发/换源/重试/测试；下一步 DownloadEngine）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -349,7 +349,8 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [ ] `DownloadEngine` 抽取；标签/队列/速度/暂停。
 - [x] `SpiderInfo` / `SpiderDen` 存储层平台化（Storage + `.ehviewer` 文本格式）。
 - [x] CBOR 头兼容（只读 gid/token，见 `PHASE2_SPIDER_CBOR_REPORT.md`）。
-- [ ] `SpiderQueen` 本体：去阅读器耦合、Scheduler/Executor、2048 行状态机迁移。
+- [x] `SpiderQueen` 下载路径：pToken/页 URL/509/换源/并发/`.ehviewer`（3 线程，真实两页验证）。
+- [ ] `DownloadEngine`：队列/标签/暂停/进度写库/下载页联动。
 - [ ] `ArchiverDownloader` + `ArchiveReader`（sevenzipjbinding）。
 - [ ] 桌面托盘、后台下载、关闭窗口策略（继续下载，托盘退出结束）。
 - [ ] 下载目录选择与即时生效；默认 `%USERPROFILE%\EhViewer\download`。

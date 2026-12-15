@@ -54,14 +54,14 @@ public final class SpiderDen {
         return parent.child(dirname);
     }
 
-    public boolean prepareDownloadStorage() {
+    public synchronized boolean prepareDownloadStorage() {
         if (mDownloadDir == null) {
             mDownloadDir = getGalleryDownloadDir(mStorage, mGalleryInfo);
         }
         return mDownloadDir != null && mStorage.ensureDirectory(mDownloadDir);
     }
 
-    public StorageRef getDownloadDir() {
+    public synchronized StorageRef getDownloadDir() {
         if (mDownloadDir == null) {
             mDownloadDir = getGalleryDownloadDir(mStorage, mGalleryInfo);
         }

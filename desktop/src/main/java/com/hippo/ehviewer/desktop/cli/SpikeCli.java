@@ -1,9 +1,13 @@
 package com.hippo.ehviewer.desktop.cli;
 
 import com.hippo.ehviewer.client.EhClient;
+import com.hippo.ehviewer.client.EhEngine;
 import com.hippo.ehviewer.client.EhRequest;
+import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.core.platform.StorageRef;
+import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.client.parser.GalleryApiParser;
 import com.hippo.ehviewer.core.importer.AndroidImportResult;
 import com.hippo.ehviewer.core.platform.Platform;
@@ -63,6 +67,9 @@ public final class SpikeCli {
         String detailToken = null;
         long detailWaitSeconds = 30L;
         boolean saveCookieOnly = false;
+        long downloadGid = 0L;
+        String downloadToken = null;
+        int downloadIndex = 0;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -98,6 +105,15 @@ public final class SpikeCli {
                     break;
                 case "--save-cookie":
                     saveCookieOnly = true;
+                    break;
+                case "--download-gid":
+                    downloadGid = Long.parseLong(args[++i]);
+                    break;
+                case "--download-token":
+                    downloadToken = args[++i];
+                    break;
+                case "--download-index":
+                    downloadIndex = Integer.parseInt(args[++i]);
                     break;
                 case "--help":
                     printHelp();
@@ -145,6 +161,11 @@ public final class SpikeCli {
 
         if (saveCookieOnly) {
             System.out.println("COOKIE SAVED");
+            System.exit(0);
+        }
+
+        if (downloadGid != 0L && downloadToken != null && !downloadToken.isEmpty()) {
+            runDownload(platform, downloadGid, downloadToken, downloadIndex);
             System.exit(0);
         }
 
@@ -299,6 +320,29 @@ public final class SpikeCli {
         }
     }
 
+    private static void runDownload(Platform platform, long gid, String token, int index) {
+        try {
+            OkHttpClient client = platform.http().client();
+            String detailUrl = EhUrl.getGalleryDetailUrl(gid, token);
+            GalleryDetail detail = EhEngine.getGalleryDetail(null, client, detailUrl);
+            GalleryInfo info = new GalleryInfo();
+            info.gid = gid;
+            info.token = token;
+            info.title = detail.title;
+            info.pages = detail.pages;
+            SpiderQueen queen = new SpiderQueen(platform.storage(), info, client);
+            queen.setDetail(detail);
+            StorageRef file = queen.downloadPage(index);
+            System.out.println("[download] page=" + index
+                    + " file=" + file.name()
+                    + " size=" + file.size()
+                    + " pages=" + detail.pages);
+        } catch (Throwable e) {
+            System.out.println("[download] failed: " + e);
+            e.printStackTrace();
+        }
+    }
+
     private static void runDetail(long gid, String token, long waitSeconds) throws InterruptedException {
         CountDownLatch latch = new CountDownLatch(1);
         EhClient client = new EhClient();
@@ -339,5 +383,6 @@ public final class SpikeCli {
         System.out.println("       spikeCli --import-db <eh.export.db> [--import-policy desktop|file]");
         System.out.println("       spikeCli --detail-gid N --detail-token HEX [--detail-wait SECONDS]");
         System.out.println("       spikeCli --save-cookie --cookie \"k=v; ...\"   (只写 Cookie，不发请求)");
+        System.out.println("       spikeCli --download-gid N --download-token HEX [--download-index 0]");
     }
 }
