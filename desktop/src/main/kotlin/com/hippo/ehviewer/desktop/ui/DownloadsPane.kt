@@ -85,7 +85,7 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "${stateText(info.state)} · ${info.label ?: "default"} · ${info.pages} 页",
+                    "${stateText(info.state)} · ${info.label ?: "default"} · ${info.downloaded}/${info.total} 页",
                     style = MaterialTheme.typography.labelMedium,
                 )
                 if (info.time > 0) {
@@ -93,6 +93,16 @@ private fun DownloadRow(info: DownloadInfo, viewModel: MainViewModel) {
                 }
             }
             Spacer(Modifier.width(10.dp))
+            when (info.state) {
+                DownloadInfo.STATE_DOWNLOAD -> {
+                    Button(onClick = { viewModel.pauseDownload(info.gid) }) { Text("暂停") }
+                }
+
+                DownloadInfo.STATE_WAIT, DownloadInfo.STATE_FAILED -> {
+                    Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             Button(onClick = { viewModel.openDetail(info) }) { Text("详情") }
             Spacer(Modifier.width(6.dp))
             Button(onClick = { viewModel.deleteDownload(info.gid) }) { Text("删除") }

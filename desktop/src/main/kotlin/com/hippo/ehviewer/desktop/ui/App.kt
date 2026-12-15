@@ -329,7 +329,7 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {}, enabled = false) { Text("阅读（Phase 4）") }
-                    Button(onClick = {}, enabled = false) { Text("下载（Phase 2）") }
+                    Button(onClick = { viewModel.download(detail) }) { Text("下载") }
                 }
             }
         }

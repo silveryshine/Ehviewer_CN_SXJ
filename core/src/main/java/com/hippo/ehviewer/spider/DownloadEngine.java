@@ -1,0 +1,305 @@
+package com.hippo.ehviewer.spider;
+
+import com.hippo.ehviewer.client.data.GalleryDetail;
+import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.core.log.Logs;
+import com.hippo.ehviewer.core.platform.Storage;
+import com.hippo.ehviewer.core.platform.StorageRef;
+import com.hippo.ehviewer.core.repo.DownloadRepository;
+import com.hippo.ehviewer.core.repo.Repositories;
+import com.hippo.ehviewer.dao.DownloadInfo;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.OkHttpClient;
+
+/**
+ * 桌面下载引擎：单画廊串行排队 + 画廊内 3 线程分页下载。
+ * 状态与进度写 DownloadRepository，UI 通过 Listener 或轮询刷新。
+ */
+public final class DownloadEngine implements AutoCloseable {
+
+    private static final String TAG = "DownloadEngine";
+    private static final int DEFAULT_PAGE_THREADS = 3;
+
+    public interface Listener {
+        void onChanged();
+    }
+
+    private final Storage mStorage;
+    private final Repositories mRepositories;
+    private final PageFetcher mFetcher;
+    private final int mPageThreads;
+
+    private final ConcurrentHashMap<Long, Task> mTasks = new ConcurrentHashMap<>();
+    private final LinkedBlockingDeque<Long> mQueue = new LinkedBlockingDeque<>();
+    private final ExecutorService mWorker;
+    private final AtomicBoolean mRunning = new AtomicBoolean(true);
+
+    private volatile Listener mListener;
+
+    public DownloadEngine(Storage storage, Repositories repositories, OkHttpClient client) {
+        this(storage, repositories, new OkHttpPageFetcher(client), DEFAULT_PAGE_THREADS);
+    }
+
+    public DownloadEngine(Storage storage, Repositories repositories, PageFetcher fetcher, int pageThreads) {
+        mStorage = storage;
+        mRepositories = repositories;
+        mFetcher = fetcher;
+        mPageThreads = Math.max(1, pageThreads);
+        mWorker = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "download-engine");
+            thread.setDaemon(true);
+            return thread;
+        });
+        mWorker.execute(this::workerLoop);
+    }
+
+    public void setListener(Listener listener) {
+        mListener = listener;
+    }
+
+    public List<DownloadInfo> getAll() {
+        return mRepositories.downloads().getAll();
+    }
+
+    public DownloadInfo enqueue(GalleryInfo info, String label) {
+        Task existing = mTasks.get(info.gid);
+        if (existing != null && existing.info.state == DownloadInfo.STATE_DOWNLOAD) {
+            return existing.info;
+        }
+        DownloadInfo download = mRepositories.downloads().get(info.gid);
+        if (download == null) {
+            download = new DownloadInfo(info.gid);
+        }
+        copyInfo(info, download);
+        download.label = label;
+        download.state = DownloadInfo.STATE_WAIT;
+        download.time = System.currentTimeMillis();
+        download.finished = 0;
+        download.downloaded = 0;
+        download.remaining = download.total;
+        download.speed = 0;
+        mRepositories.downloads().upsert(download);
+
+        Task task = new Task(download);
+        mTasks.put(info.gid, task);
+        mQueue.offer(info.gid);
+        notifyChanged();
+        return download;
+    }
+
+    public DownloadInfo enqueue(GalleryDetail detail, String label) {
+        return enqueue((GalleryInfo) detail, label);
+    }
+
+    public void resumePending() {
+        for (DownloadInfo info : mRepositories.downloads().getAll()) {
+            if (info.state == DownloadInfo.STATE_WAIT || info.state == DownloadInfo.STATE_DOWNLOAD) {
+                info.state = DownloadInfo.STATE_WAIT;
+                mRepositories.downloads().upsert(info);
+                mTasks.put(info.gid, new Task(info));
+                mQueue.offer(info.gid);
+            }
+        }
+        notifyChanged();
+    }
+
+    public void pause(long gid) {
+        Task task = mTasks.get(gid);
+        if (task == null) {
+            return;
+        }
+        task.stop = true;
+        if (task.queen != null) {
+            task.queen.cancel();
+        }
+        task.info.state = DownloadInfo.STATE_WAIT;
+        mRepositories.downloads().upsert(task.info);
+        notifyChanged();
+    }
+
+    public void resume(long gid) {
+        Task task = mTasks.get(gid);
+        if (task == null) {
+            DownloadInfo info = mRepositories.downloads().get(gid);
+            if (info == null) {
+                return;
+            }
+            task = new Task(info);
+            mTasks.put(gid, task);
+        }
+        task.stop = false;
+        task.info.state = DownloadInfo.STATE_WAIT;
+        mRepositories.downloads().upsert(task.info);
+        mQueue.offer(gid);
+        notifyChanged();
+    }
+
+    public void delete(long gid) {
+        Task task = mTasks.remove(gid);
+        if (task != null) {
+            task.stop = true;
+            if (task.queen != null) {
+                task.queen.cancel();
+            }
+        }
+        mQueue.remove(gid);
+        mRepositories.downloads().delete(gid);
+        notifyChanged();
+    }
+
+    private void workerLoop() {
+        while (mRunning.get()) {
+            Long gid;
+            try {
+                gid = mQueue.poll(1, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (gid == null) {
+                continue;
+            }
+            Task task = mTasks.get(gid);
+            if (task == null || task.info.state != DownloadInfo.STATE_WAIT || task.stop) {
+                continue;
+            }
+            runTask(task);
+        }
+    }
+
+    private void runTask(Task task) {
+        task.stop = false;
+        task.info.state = DownloadInfo.STATE_DOWNLOAD;
+        task.info.finished = 0;
+        task.info.downloaded = 0;
+        task.info.total = Math.max(task.info.total, task.info.pages);
+        persist(task);
+        notifyChanged();
+
+        task.queen = new SpiderQueen(mStorage, task.info, mFetcher, mPageThreads);
+        long start = System.currentTimeMillis();
+        try {
+            task.queen.downloadAll(new SpiderQueen.DownloadListener() {
+                @Override
+                public void onPageSuccess(int index, int total, StorageRef file) {
+                    task.info.total = total;
+                    task.info.downloaded = task.downloaded.incrementAndGet();
+                    task.info.finished = task.info.downloaded;
+                    task.info.remaining = Math.max(0, total - task.info.downloaded);
+                    task.info.speed = speed(task.info.downloaded, start);
+                    persistThrottled(task);
+                    notifyChanged();
+                }
+
+                @Override
+                public void onPageFailure(int index, int total, Throwable error) {
+                    task.failed.incrementAndGet();
+                    Logs.w(TAG, "Page failed: " + index, error);
+                }
+
+                @Override
+                public void onFinished(int success, int failedCount) {
+                    task.info.downloaded = success;
+                    task.info.finished = success;
+                    task.info.remaining = Math.max(0, task.info.total - success);
+                }
+            });
+            if (task.stop) {
+                task.info.state = DownloadInfo.STATE_WAIT;
+            } else if (task.failed.get() > 0) {
+                task.info.state = DownloadInfo.STATE_FAILED;
+            } else {
+                task.info.state = DownloadInfo.STATE_FINISH;
+                task.info.remaining = 0;
+                task.info.speed = 0;
+            }
+        } catch (Throwable e) {
+            Logs.e(TAG, "Download failed: " + task.info.gid, e);
+            task.info.state = task.stop ? DownloadInfo.STATE_WAIT : DownloadInfo.STATE_FAILED;
+        } finally {
+            task.queen.close();
+            task.queen = null;
+            persist(task);
+            notifyChanged();
+        }
+    }
+
+    private synchronized void persist(Task task) {
+        mRepositories.downloads().upsert(task.info);
+        task.lastPersist = System.currentTimeMillis();
+    }
+
+    private synchronized void persistThrottled(Task task) {
+        long now = System.currentTimeMillis();
+        if (now - task.lastPersist >= 500) {
+            persist(task);
+        }
+    }
+
+    private static long speed(int pages, long start) {
+        long seconds = Math.max(1, (System.currentTimeMillis() - start) / 1000);
+        return pages * 1000L / seconds;
+    }
+
+    private void notifyChanged() {
+        Listener listener = mListener;
+        if (listener != null) {
+            try {
+                listener.onChanged();
+            } catch (Throwable e) {
+                Logs.w(TAG, "Download listener failed", e);
+            }
+        }
+    }
+
+    private static void copyInfo(GalleryInfo from, DownloadInfo to) {
+        to.gid = from.gid;
+        to.token = from.token;
+        to.title = from.title;
+        to.titleJpn = from.titleJpn;
+        to.thumb = from.thumb;
+        to.category = from.category;
+        to.posted = from.posted;
+        to.uploader = from.uploader;
+        to.rating = from.rating;
+        to.simpleLanguage = from.simpleLanguage;
+        to.pages = from.pages;
+        to.total = Math.max(to.total, from.pages);
+    }
+
+    @Override
+    public void close() {
+        mRunning.set(false);
+        mWorker.shutdownNow();
+        for (Task task : mTasks.values()) {
+            task.stop = true;
+            if (task.queen != null) {
+                task.queen.cancel();
+            }
+        }
+        mQueue.clear();
+    }
+
+    private static final class Task {
+        final DownloadInfo info;
+        final AtomicInteger downloaded = new AtomicInteger();
+        final AtomicInteger failed = new AtomicInteger();
+        volatile SpiderQueen queen;
+        volatile boolean stop;
+        volatile long lastPersist;
+
+        Task(DownloadInfo info) {
+            this.info = info;
+        }
+    }
+}

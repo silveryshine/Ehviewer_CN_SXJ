@@ -15,6 +15,7 @@ import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
+import com.hippo.ehviewer.spider.DownloadEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,6 +88,7 @@ class MainViewModel {
         private set
 
     private var detailBackRoute: Route = Route.List
+    private var downloadEngine: DownloadEngine? = null
 
     init {
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
@@ -234,7 +236,7 @@ class MainViewModel {
         downloadsState = downloadsState.copy(loading = true, error = null)
         scope.launch {
             val items = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().getAll()
+                engine().getAll()
             }
             logger.info("downloads loaded: {} items", items.size)
             withContext(Dispatchers.Swing) {
@@ -243,13 +245,62 @@ class MainViewModel {
         }
     }
 
+    fun refreshDownloads() {
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().getAll()
+            }
+            withContext(Dispatchers.Swing) {
+                downloadsState = DownloadsUiState(loading = false, items = items)
+            }
+        }
+    }
+
+    fun download(info: GalleryInfo) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                engine().enqueue(info, null)
+            }
+            logger.info("download enqueued: gid={}", info.gid)
+            refreshDownloads()
+        }
+    }
+
+    fun pauseDownload(gid: Long) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                engine().pause(gid)
+            }
+            refreshDownloads()
+        }
+    }
+
+    fun resumeDownload(gid: Long) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                engine().resume(gid)
+            }
+            refreshDownloads()
+        }
+    }
+
     fun deleteDownload(gid: Long) {
         scope.launch {
             withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().delete(gid)
+                engine().delete(gid)
             }
-            loadDownloads()
+            refreshDownloads()
         }
+    }
+
+    private fun engine(): DownloadEngine {
+        downloadEngine?.let { return it }
+        val platform = DesktopBootstrap.get()
+        val created = DownloadEngine(platform.storage(), platform.repositories, platform.http().client())
+        created.setListener { refreshDownloads() }
+        created.resumePending()
+        downloadEngine = created
+        return created
     }
 
     private fun recordHistory(detail: GalleryDetail) {
@@ -377,6 +428,7 @@ class MainViewModel {
         }
 
     fun close() {
+        downloadEngine?.close()
         scope.cancel()
     }
 }
