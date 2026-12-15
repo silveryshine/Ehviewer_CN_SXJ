@@ -76,6 +76,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         Route.Downloads -> DownloadsPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
+                        is Route.Reader -> ReaderPane(viewModel)
                     }
                 }
             }
@@ -317,7 +318,10 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                         || downloadState == DownloadInfo.STATE_UPDATE
                         || downloadState == DownloadInfo.GOTO_NEW
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {}, enabled = false) { Text("阅读（Phase 4）") }
+                    val readable = downloadState == DownloadInfo.STATE_FINISH
+                    Button(onClick = { viewModel.openReader(detail) }, enabled = readable) {
+                        Text(if (readable) "阅读" else "阅读（未下载）")
+                    }
                     Button(onClick = { viewModel.download(detail) }, enabled = downloadEnabled) {
                         Text(downloadLabel)
                     }

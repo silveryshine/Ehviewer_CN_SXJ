@@ -312,6 +312,8 @@ private fun DownloadRow(
 
                 DownloadInfo.STATE_FINISH -> {
                     val currentOrigin = isCurrentOrigin(info, resolution)
+                    Button(onClick = { viewModel.openReader(info) }) { Text("阅读") }
+                    Spacer(Modifier.width(6.dp))
                     Button(onClick = { onRedownload(info, !currentOrigin) }) {
                         Text(if (currentOrigin) "下载1280px" else "下载原图")
                     }

@@ -3,6 +3,8 @@ package com.hippo.ehviewer.desktop.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhUrl
@@ -21,6 +23,7 @@ import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.SpiderDen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -40,6 +43,7 @@ sealed interface Route {
     data object Downloads : Route
     data object Settings : Route
     data class Detail(val info: GalleryInfo) : Route
+    data class Reader(val info: GalleryInfo, val backRoute: Route) : Route
 }
 
 data class ListUiState(
@@ -60,6 +64,17 @@ data class DetailUiState(
 data class DownloadsUiState(
     val loading: Boolean = false,
     val items: List<DownloadInfo> = emptyList(),
+    val error: String? = null,
+)
+
+data class ReaderPage(val index: Int, val file: StorageRef)
+
+data class ReaderUiState(
+    val info: GalleryInfo,
+    val pages: List<ReaderPage>,
+    val index: Int = 0,
+    val bitmap: ImageBitmap? = null,
+    val loading: Boolean = false,
     val error: String? = null,
 )
 
@@ -99,6 +114,17 @@ class MainViewModel {
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
         private set
 
+    var readerState by mutableStateOf<ReaderUiState?>(null)
+        private set
+
+    private var readerJob: Job? = null
+    private val readerCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ImageBitmap>?): Boolean =
+                size > 3
+        }
+    )
+
     private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
     private var currentDetailGid: Long? = null
@@ -112,6 +138,13 @@ class MainViewModel {
             "local-favorites" -> loadLocalFavorites()
             "history" -> loadHistory()
             "downloads" -> loadDownloads()
+            "reader" -> scope.launch {
+                val item = withContext(Dispatchers.IO) {
+                    DesktopBootstrap.get().repositories.downloads().getAll()
+                        .firstOrNull { it.state == DownloadInfo.STATE_FINISH }
+                }
+                item?.let { openReader(it) }
+            }
             "detail" -> {
                 loadHome()
                 scope.launch {
@@ -236,6 +269,136 @@ class MainViewModel {
         currentDetailGid = null
         detailDownload = null
         route = detailBackRoute
+    }
+
+    fun openReader(info: GalleryInfo) {
+        val backRoute = route
+        route = Route.Reader(info, backRoute)
+        readerJob?.cancel()
+        readerState = ReaderUiState(info = info, pages = emptyList(), loading = true)
+        scope.launch {
+            val pages = withContext(Dispatchers.IO) { loadReaderPages(info) }
+            if (pages.isEmpty()) {
+                withContext(Dispatchers.Swing) {
+                    readerState = ReaderUiState(
+                        info = info,
+                        pages = emptyList(),
+                        error = "没有本地图片，请先下载这个画廊",
+                    )
+                }
+                return@launch
+            }
+            val saved = DesktopBootstrap.get().settings().getInt(progressKey(info.gid), 0)
+            val index = saved.coerceIn(0, pages.lastIndex)
+            logger.info("reader opened: gid={}, pages={}, index={}", info.gid, pages.size, index)
+            withContext(Dispatchers.Swing) {
+                readerState = ReaderUiState(info = info, pages = pages, index = index, loading = true)
+            }
+            loadReaderPage(index)
+        }
+    }
+
+    fun readerNext() {
+        val state = readerState ?: return
+        if (state.index < state.pages.lastIndex) {
+            loadReaderPage(state.index + 1)
+        }
+    }
+
+    fun readerPrev() {
+        val state = readerState ?: return
+        if (state.index > 0) {
+            loadReaderPage(state.index - 1)
+        }
+    }
+
+    fun readerGoTo(index: Int) {
+        val state = readerState ?: return
+        if (index in state.pages.indices && index != state.index) {
+            loadReaderPage(index)
+        }
+    }
+
+    fun closeReader() {
+        val backRoute = (route as? Route.Reader)?.backRoute ?: Route.Downloads
+        readerJob?.cancel()
+        readerState = null
+        route = backRoute
+    }
+
+    private fun loadReaderPage(index: Int) {
+        val state = readerState ?: return
+        if (index !in state.pages.indices) return
+        readerJob?.cancel()
+        DesktopBootstrap.get().settings().putInt(progressKey(state.info.gid), index)
+        val cached = readerCache[index]
+        readerState = state.copy(index = index, bitmap = cached, loading = cached == null, error = null)
+        if (cached != null) {
+            preloadReaderPages(index)
+            return
+        }
+        readerJob = scope.launch {
+            val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
+            logger.info("reader page {} decoded={} size={}", index, bitmap != null, state.pages.size)
+            if (bitmap != null) {
+                readerCache[index] = bitmap
+            }
+            withContext(Dispatchers.Swing) {
+                if (readerState?.index == index) {
+                    readerState = readerState?.copy(
+                        bitmap = bitmap,
+                        loading = false,
+                        error = if (bitmap == null) "图片解码失败" else null,
+                    )
+                }
+            }
+            preloadReaderPages(index)
+        }
+    }
+
+    private fun preloadReaderPages(index: Int) {
+        val state = readerState ?: return
+        for (offset in intArrayOf(1, -1, 2, -2)) {
+            val target = index + offset
+            if (target !in state.pages.indices || readerCache[target] != null) {
+                continue
+            }
+            scope.launch(Dispatchers.IO) {
+                val bitmap = decodeReaderPage(state.pages[target]) ?: return@launch
+                readerCache[target] = bitmap
+            }
+        }
+    }
+
+    private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {
+        val platform = DesktopBootstrap.get()
+        val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return emptyList()
+        val children = dir.children() ?: return emptyList()
+        val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
+        return children
+            .filter { !it.isDirectory() }
+            .filter { it.name().substringAfterLast('.', "").lowercase() in extensions }
+            .mapNotNull { file ->
+                val match = PAGE_FILE_PATTERN.find(file.name()) ?: return@mapNotNull null
+                val number = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+                ReaderPage(number - 1, file)
+            }
+            .sortedBy { it.index }
+    }
+
+    private fun decodeReaderPage(page: ReaderPage): ImageBitmap? {
+        return try {
+            val bytes = page.file.openInputStream().use { it.readBytes() }
+            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun progressKey(gid: Long): String = "reader_progress_$gid"
+
+    private companion object {
+        val PAGE_FILE_PATTERN = Regex("""^(\d+)\.\w+$""")
     }
 
     fun loadHistory() {
