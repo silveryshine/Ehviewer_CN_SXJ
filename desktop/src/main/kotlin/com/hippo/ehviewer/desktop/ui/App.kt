@@ -69,7 +69,8 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                     onHome = viewModel::loadHome,
                     onPopular = viewModel::loadPopular,
                     onFavorites = viewModel::loadFavorites,
-                    onDownloads = { viewModel.showPlaceholder(Route.Downloads) },
+                    onHistory = viewModel::loadHistory,
+                    onDownloads = viewModel::loadDownloads,
                     onSettings = { viewModel.showPlaceholder(Route.Settings) },
                 )
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -80,10 +81,10 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         onRefresh = viewModel::loadHome,
                     )
                     when (val route = viewModel.route) {
-                        Route.List, Route.Popular, Route.Favorites -> GalleryListPane(viewModel)
+                        Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
+                        Route.Downloads -> DownloadsPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
-                        else -> PlaceholderPane(route)
                     }
                 }
             }
@@ -101,6 +102,7 @@ private fun Sidebar(
     onHome: () -> Unit,
     onPopular: () -> Unit,
     onFavorites: () -> Unit,
+    onHistory: () -> Unit,
     onDownloads: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -119,6 +121,7 @@ private fun Sidebar(
         SidebarItem("首页", route == Route.List, onHome)
         SidebarItem("热门", route == Route.Popular, onPopular)
         SidebarItem("收藏", route == Route.Favorites, onFavorites)
+        SidebarItem("历史", route == Route.History, onHistory)
         SidebarItem("下载", route == Route.Downloads, onDownloads)
         SidebarItem("设置", route == Route.Settings, onSettings)
         Spacer(Modifier.weight(1f))
@@ -182,6 +185,15 @@ private fun GalleryListPane(viewModel: MainViewModel) {
             ) {
                 Button(onClick = viewModel::loadFavorites) { Text("云端收藏") }
                 Button(onClick = viewModel::loadLocalFavorites) { Text("本地收藏") }
+            }
+        }
+        if (viewModel.route == Route.History) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = viewModel::loadHistory) { Text("刷新") }
+                Button(onClick = viewModel::clearHistory) { Text("清空历史") }
             }
         }
         val pageInfo = if (state.pages > 0) "  ·  ${state.pages} 页" else ""
@@ -321,19 +333,6 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PlaceholderPane(route: Route) {
-    val label = when (route) {
-        Route.Favorites -> "收藏"
-        Route.Downloads -> "下载"
-        Route.Settings -> "设置"
-        else -> "页面"
-    }
-    CenterBox {
-        Text("$label 页面将在后续阶段接入", style = MaterialTheme.typography.titleMedium)
     }
 }
 

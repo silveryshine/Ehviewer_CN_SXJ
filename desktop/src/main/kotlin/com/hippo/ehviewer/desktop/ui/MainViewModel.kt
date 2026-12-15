@@ -12,11 +12,14 @@ import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,6 +32,7 @@ sealed interface Route {
     data object List : Route
     data object Popular : Route
     data object Favorites : Route
+    data object History : Route
     data object Downloads : Route
     data object Settings : Route
     data class Detail(val info: GalleryInfo) : Route
@@ -46,6 +50,12 @@ data class ListUiState(
 data class DetailUiState(
     val loading: Boolean = false,
     val detail: GalleryDetail? = null,
+    val error: String? = null,
+)
+
+data class DownloadsUiState(
+    val loading: Boolean = false,
+    val items: List<DownloadInfo> = emptyList(),
     val error: String? = null,
 )
 
@@ -73,11 +83,31 @@ class MainViewModel {
     var gallerySite by mutableStateOf(CoreSettings.getGallerySite())
         private set
 
+    var downloadsState by mutableStateOf(DownloadsUiState())
+        private set
+
+    private var detailBackRoute: Route = Route.List
+
     init {
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
             "settings" -> route = Route.Settings
             "favorites" -> loadFavorites()
             "local-favorites" -> loadLocalFavorites()
+            "history" -> loadHistory()
+            "downloads" -> loadDownloads()
+            "detail" -> {
+                loadHome()
+                scope.launch {
+                    repeat(30) {
+                        delay(500)
+                        val first = listState.items.firstOrNull()
+                        if (first != null) {
+                            openDetail(first)
+                            return@launch
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -148,6 +178,7 @@ class MainViewModel {
     }
 
     fun openDetail(info: GalleryInfo) {
+        detailBackRoute = route
         route = Route.Detail(info)
         detailState = DetailUiState(loading = true)
         scope.launch {
@@ -158,6 +189,7 @@ class MainViewModel {
                 )
             }.onSuccess { detail ->
                 logger.info("gallery detail loaded: gid={}, title={}, pages={}", detail.gid, detail.title, detail.pages)
+                recordHistory(detail)
                 withContext(Dispatchers.Swing) {
                     detailState = DetailUiState(loading = false, detail = detail)
                 }
@@ -172,7 +204,73 @@ class MainViewModel {
 
     fun backToList() {
         detailState = null
-        route = Route.List
+        route = detailBackRoute
+    }
+
+    fun loadHistory() {
+        route = Route.History
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.history().getAll().map { it as GalleryInfo }
+            }
+            logger.info("history loaded: {} items", items.size)
+            withContext(Dispatchers.Swing) {
+                listState = ListUiState(title = "历史", items = items)
+            }
+        }
+    }
+
+    fun clearHistory() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.history().clear()
+            }
+            loadHistory()
+        }
+    }
+
+    fun loadDownloads() {
+        route = Route.Downloads
+        downloadsState = downloadsState.copy(loading = true, error = null)
+        scope.launch {
+            val items = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().getAll()
+            }
+            logger.info("downloads loaded: {} items", items.size)
+            withContext(Dispatchers.Swing) {
+                downloadsState = DownloadsUiState(loading = false, items = items)
+            }
+        }
+    }
+
+    fun deleteDownload(gid: Long) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().delete(gid)
+            }
+            loadDownloads()
+        }
+    }
+
+    private fun recordHistory(detail: GalleryDetail) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val history = HistoryInfo(detail.gid).apply {
+                    token = detail.token
+                    title = detail.title
+                    titleJpn = detail.titleJpn
+                    thumb = detail.thumb
+                    category = detail.category
+                    posted = detail.posted
+                    uploader = detail.uploader
+                    rating = detail.rating
+                    simpleLanguage = detail.simpleLanguage
+                    mode = 0
+                    time = System.currentTimeMillis()
+                }
+                DesktopBootstrap.get().repositories.history().upsert(history)
+            }
+        }
     }
 
     fun showPlaceholder(route: Route) {
