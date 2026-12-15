@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.desktop.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -76,6 +77,7 @@ data class ReaderUiState(
     val bitmap: ImageBitmap? = null,
     val loading: Boolean = false,
     val error: String? = null,
+    val continuous: Boolean = false,
 )
 
 /**
@@ -117,11 +119,14 @@ class MainViewModel {
     var readerState by mutableStateOf<ReaderUiState?>(null)
         private set
 
+    val readerPageBitmaps = mutableStateMapOf<Int, ImageBitmap>()
+    private val readerPageLoading = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+
     private var readerJob: Job? = null
     private val readerCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ImageBitmap>?): Boolean =
-                size > 3
+                size > 5
         }
     )
 
@@ -275,7 +280,14 @@ class MainViewModel {
         val backRoute = route
         route = Route.Reader(info, backRoute)
         readerJob?.cancel()
-        readerState = ReaderUiState(info = info, pages = emptyList(), loading = true)
+        readerPageBitmaps.clear()
+        readerPageLoading.clear()
+        readerState = ReaderUiState(
+            info = info,
+            pages = emptyList(),
+            loading = true,
+            continuous = System.getenv("EHV_READER_CONTINUOUS") == "1",
+        )
         scope.launch {
             val pages = withContext(Dispatchers.IO) { loadReaderPages(info) }
             if (pages.isEmpty()) {
@@ -292,7 +304,13 @@ class MainViewModel {
             val index = saved.coerceIn(0, pages.lastIndex)
             logger.info("reader opened: gid={}, pages={}, index={}", info.gid, pages.size, index)
             withContext(Dispatchers.Swing) {
-                readerState = ReaderUiState(info = info, pages = pages, index = index, loading = true)
+                readerState = ReaderUiState(
+                    info = info,
+                    pages = pages,
+                    index = index,
+                    loading = true,
+                    continuous = readerState?.continuous ?: false,
+                )
             }
             loadReaderPage(index)
         }
@@ -315,15 +333,80 @@ class MainViewModel {
     fun readerGoTo(index: Int) {
         val state = readerState ?: return
         if (index in state.pages.indices && index != state.index) {
-            loadReaderPage(index)
+            if (state.continuous) {
+                saveReaderProgress(index)
+            } else {
+                loadReaderPage(index)
+            }
         }
+    }
+
+    fun saveReaderProgress(index: Int) {
+        val state = readerState ?: return
+        if (index !in state.pages.indices) return
+        DesktopBootstrap.get().settings().putInt(progressKey(state.info.gid), index)
+        if (state.index != index) {
+            readerState = state.copy(index = index)
+        }
+    }
+
+    fun toggleReaderContinuous() {
+        val state = readerState ?: return
+        val continuous = !state.continuous
+        logger.info("reader continuous={}", continuous)
+        readerState = state.copy(continuous = continuous)
+        if (!continuous) {
+            loadReaderPage(state.index)
+        }
+    }
+
+    suspend fun loadReaderPageBitmap(index: Int): ImageBitmap? {
+        val state = readerState ?: return null
+        val page = state.pages.getOrNull(index) ?: return null
+        readerCache[index]?.let { return it }
+        val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(page) } ?: return null
+        readerCache[index] = bitmap
+        return bitmap
     }
 
     fun closeReader() {
         val backRoute = (route as? Route.Reader)?.backRoute ?: Route.Downloads
         readerJob?.cancel()
+        readerPageBitmaps.clear()
+        readerPageLoading.clear()
         readerState = null
         route = backRoute
+    }
+
+    fun ensureReaderPage(index: Int) {
+        val state = readerState ?: return
+        if (index !in state.pages.indices || readerPageBitmaps[index] != null) {
+            return
+        }
+        if (!readerPageLoading.add(index)) {
+            return
+        }
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
+            logger.info("continuous page {} loaded={}", index, bitmap != null)
+            withContext(Dispatchers.Swing) {
+                if (bitmap != null) {
+                    readerPageBitmaps[index] = bitmap
+                    trimReaderPages(index)
+                }
+                readerPageLoading.remove(index)
+            }
+        }
+    }
+
+    private fun trimReaderPages(center: Int) {
+        if (readerPageBitmaps.size <= 12) {
+            return
+        }
+        val farthest = readerPageBitmaps.keys.maxByOrNull { kotlin.math.abs(it - center) } ?: return
+        if (farthest != center) {
+            readerPageBitmaps.remove(farthest)
+        }
     }
 
     private fun loadReaderPage(index: Int) {

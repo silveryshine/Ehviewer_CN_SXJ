@@ -56,6 +56,23 @@ index=3
 点击右半 -> reader page 5 decoded=true
 ```
 
+## 连续滚动模式
+
+- 顶部按钮 `连续` / `单页` 切换，快捷键 `C`；
+- 连续模式用 `LazyColumn` 纵向排列全部页面；
+- 页面位图由 ViewModel 的 `SnapshotStateMap` 持有，滚动/重排不会取消解码；
+- 可见页触发 `ensureReaderPage`，最多保留 12 页，超出按距离逐出；
+- 滚动位置实时写入 `reader_progress_<gid>`；
+- 打开时按保存位置滚动（首次会预取 0/1 两页，因为列表初始在顶部）。
+
+验证：
+
+```
+reader opened: pages=22, index=10
+continuous page 0/1/10/11 loaded=true
+滚动后 reader_progress_4406285: 10 -> 11
+```
+
 ## 已知限制
 
 1. **仅本地**：未下载的画廊不能在线阅读；

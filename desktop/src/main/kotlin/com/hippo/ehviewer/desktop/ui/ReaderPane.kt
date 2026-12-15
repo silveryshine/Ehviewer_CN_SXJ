@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -23,13 +26,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -41,16 +48,51 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun ReaderPane(viewModel: MainViewModel) {
     val state = viewModel.readerState ?: return
     val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.index)
     var lastWheelAt by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(state.continuous) {
         focusRequester.requestFocus()
+    }
+
+    LaunchedEffect(state.continuous, listState, state.pages.size) {
+        if (state.continuous && state.pages.isNotEmpty()) {
+            listState.scrollToItem(state.index.coerceIn(0, state.pages.lastIndex))
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
+                viewModel.saveReaderProgress(index)
+            }
+        }
+    }
+
+    fun goPrev() {
+        if (state.continuous) {
+            scope.launch {
+                listState.animateScrollToItem((listState.firstVisibleItemIndex - 1).coerceAtLeast(0))
+            }
+        } else {
+            viewModel.readerPrev()
+        }
+    }
+
+    fun goNext() {
+        if (state.continuous) {
+            scope.launch {
+                listState.animateScrollToItem(
+                    (listState.firstVisibleItemIndex + 1).coerceAtMost(state.pages.lastIndex.coerceAtLeast(0))
+                )
+            }
+        } else {
+            viewModel.readerNext()
+        }
     }
 
     Box(
@@ -65,22 +107,30 @@ fun ReaderPane(viewModel: MainViewModel) {
                 }
                 when (event.key) {
                     Key.DirectionLeft, Key.A -> {
-                        viewModel.readerPrev()
+                        goPrev()
                         true
                     }
 
                     Key.DirectionRight, Key.D, Key.Spacebar -> {
-                        viewModel.readerNext()
+                        goNext()
                         true
                     }
 
                     Key.MoveHome -> {
-                        viewModel.readerGoTo(0)
+                        if (state.continuous) {
+                            scope.launch { listState.scrollToItem(0) }
+                        } else {
+                            viewModel.readerGoTo(0)
+                        }
                         true
                     }
 
                     Key.MoveEnd -> {
-                        viewModel.readerGoTo(state.pages.lastIndex)
+                        if (state.continuous) {
+                            scope.launch { listState.scrollToItem(state.pages.lastIndex) }
+                        } else {
+                            viewModel.readerGoTo(state.pages.lastIndex)
+                        }
                         true
                     }
 
@@ -89,53 +139,71 @@ fun ReaderPane(viewModel: MainViewModel) {
                         true
                     }
 
+                    Key.C -> {
+                        viewModel.toggleReaderContinuous()
+                        true
+                    }
+
                     else -> false
                 }
             },
     ) {
-        val image = state.bitmap
-        if (image != null) {
-            Image(
-                bitmap = image,
-                contentDescription = null,
+        if (state.continuous) {
+            LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
-                contentScale = ContentScale.Fit,
-            )
-        }
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(state.pages.size) { index ->
+                    ContinuousPage(viewModel, index)
+                    }
+            }
+        } else {
+            val image = state.bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
+                    contentScale = ContentScale.Fit,
+                )
+            }
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .onPointerEvent(PointerEventType.Scroll) { event ->
-                    val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                    if (delta == 0f) {
-                        return@onPointerEvent
-                    }
-                    val now = System.currentTimeMillis()
-                    if (now - lastWheelAt < 250) {
-                        return@onPointerEvent
-                    }
-                    lastWheelAt = now
-                    if (delta > 0) viewModel.readerNext() else viewModel.readerPrev()
-                    focusRequester.requestFocus()
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        if (state.pages.isNotEmpty()) {
-                            if (offset.x < size.width / 2f) {
-                                viewModel.readerPrev()
-                            } else {
-                                viewModel.readerNext()
-                            }
-                            focusRequester.requestFocus()
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onPointerEvent(PointerEventType.Scroll) { event ->
+                        val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if (delta == 0f) {
+                            return@onPointerEvent
                         }
+                        val now = System.currentTimeMillis()
+                        if (now - lastWheelAt < 250) {
+                            return@onPointerEvent
+                        }
+                        lastWheelAt = now
+                        if (delta > 0) viewModel.readerNext() else viewModel.readerPrev()
+                        focusRequester.requestFocus()
                     }
-                },
-        )
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            if (state.pages.isNotEmpty()) {
+                                if (offset.x < size.width / 2f) {
+                                    viewModel.readerPrev()
+                                } else {
+                                    viewModel.readerNext()
+                                }
+                                focusRequester.requestFocus()
+                            }
+                        }
+                    },
+            )
 
-        if (state.loading) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if (state.loading) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            }
         }
+
         state.error?.let { error ->
             Text(
                 error,
@@ -161,6 +229,10 @@ fun ReaderPane(viewModel: MainViewModel) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            Button(onClick = viewModel::toggleReaderContinuous) {
+                Text(if (state.continuous) "单页" else "连续")
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
                 "${state.index + 1} / ${state.pages.size}",
                 color = Color.White,
@@ -180,7 +252,14 @@ fun ReaderPane(viewModel: MainViewModel) {
             Slider(
                 value = sliderValue.coerceIn(0f, maxIndex.toFloat()),
                 onValueChange = { sliderValue = it },
-                onValueChangeFinished = { viewModel.readerGoTo(sliderValue.toInt()) },
+                onValueChangeFinished = {
+                    val target = sliderValue.toInt()
+                    if (state.continuous) {
+                        scope.launch { listState.scrollToItem(target) }
+                    } else {
+                        viewModel.readerGoTo(target)
+                    }
+                },
                 valueRange = 0f..maxIndex.toFloat(),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -190,7 +269,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = viewModel::readerPrev,
+                    onClick = ::goPrev,
                     enabled = state.pages.isNotEmpty() && state.index > 0,
                 ) { Text("上一页") }
                 Spacer(Modifier.width(16.dp))
@@ -200,17 +279,46 @@ fun ReaderPane(viewModel: MainViewModel) {
                 )
                 Spacer(Modifier.width(16.dp))
                 Button(
-                    onClick = viewModel::readerNext,
+                    onClick = ::goNext,
                     enabled = state.pages.isNotEmpty() && state.index < state.pages.lastIndex,
                 ) { Text("下一页") }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "←/A 上一页 · →/D/空格 下一页 · Home/End 首尾 · Esc 返回 · 点击左右/滚轮翻页",
+                if (state.continuous) {
+                    "连续模式 · 滚轮滚动 · ←/→ 上下页 · C 切单页 · Esc 返回"
+                } else {
+                    "单页模式 · ←/A · →/D/空格 · Home/End · Esc · C 连续 · 点击左右/滚轮翻页"
+                },
                 color = Color(0xFFBBBBBB),
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
+        }
+    }
+}
+
+@Composable
+private fun ContinuousPage(viewModel: MainViewModel, index: Int) {
+    LaunchedEffect(index) {
+        viewModel.ensureReaderPage(index)
+    }
+    val image = viewModel.readerPageBitmaps[index]
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(image.width.toFloat() / image.height),
+            contentScale = ContentScale.FillWidth,
+        )
+    } else {
+        Box(
+            Modifier.fillMaxWidth().height(480.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator()
         }
     }
 }
