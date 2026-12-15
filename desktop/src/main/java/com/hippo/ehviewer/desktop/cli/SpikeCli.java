@@ -7,6 +7,7 @@ import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.core.platform.StorageRef;
+import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.client.parser.GalleryApiParser;
 import com.hippo.ehviewer.core.importer.AndroidImportResult;
@@ -67,6 +68,7 @@ public final class SpikeCli {
         String detailToken = null;
         long detailWaitSeconds = 30L;
         boolean saveCookieOnly = false;
+        boolean dumpDownloads = false;
         long downloadGid = 0L;
         String downloadToken = null;
         int downloadIndex = 0;
@@ -106,6 +108,9 @@ public final class SpikeCli {
                 case "--save-cookie":
                     saveCookieOnly = true;
                     break;
+                case "--dump-downloads":
+                    dumpDownloads = true;
+                    break;
                 case "--download-gid":
                     downloadGid = Long.parseLong(args[++i]);
                     break;
@@ -124,6 +129,16 @@ public final class SpikeCli {
         }
 
         Platform platform = DesktopBootstrap.init();
+        if (dumpDownloads) {
+            for (DownloadInfo info : platform.repositories().downloads().getAll()) {
+                System.out.println("[downloads] gid=" + info.gid
+                        + " token=" + info.token
+                        + " state=" + info.state
+                        + " progress=" + info.downloaded + "/" + info.total
+                        + " title=" + info.title);
+            }
+            System.exit(0);
+        }
         if (importDb != null) {
             AndroidDbImporter importer = new AndroidDbImporter(
                     (SqliteRepositories) platform.repositories(), Paths.get(importDb));
@@ -384,5 +399,6 @@ public final class SpikeCli {
         System.out.println("       spikeCli --detail-gid N --detail-token HEX [--detail-wait SECONDS]");
         System.out.println("       spikeCli --save-cookie --cookie \"k=v; ...\"   (只写 Cookie，不发请求)");
         System.out.println("       spikeCli --download-gid N --download-token HEX [--download-index 0]");
+        System.out.println("       spikeCli --dump-downloads");
     }
 }

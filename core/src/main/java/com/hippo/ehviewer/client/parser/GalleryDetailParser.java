@@ -86,6 +86,8 @@ public class GalleryDetailParser {
     private static final Pattern PATTERN_SMALL_PREVIEW_WITH_LABEL = Pattern.compile("<a href=\"(.+?)\">[^<>]*<div>[^<>]*<div[^<>]*title=\"Page (\\d+):[^<>]*width:(\\d+)[^<>]*height:(\\d+)[^<>]*\\((.+?)\\)[^<>]*?(-?\\d+)px\\s+(-?\\d+)(?:px)?");
     private static final Pattern PATTERN_LARGE_PREVIEW = Pattern.compile("<div class=\"gdtl\".+?<a href=\"(.+?)\"><img alt=\"([\\d,]+)\".+?src=\"(.+?)\"");
     private static final Pattern PATTERN_LARGE_PREVIEW_NEW = Pattern.compile("<a href=\"(.+?)\">[^<>]*<div title=\"Page (\\d+):[^<>]*\\((.+?)\\)[^<>]*0 0[^<>]*>");
+    private static final Pattern PATTERN_PAGE_LINK = Pattern.compile("<a href=\"([^\"]*/s/[0-9a-f]{10}/[^\"]*)\"");
+    private static final Pattern PATTERN_PAGE_NUMBER = Pattern.compile("-(\\d+)$");
     private static final Pattern PATTERN_ARCHIVE_DOWNLOAD = Pattern.compile("onclick=\"return popUp('(.*)',480,320)\">Archive Download</a>");
 
     private static final GalleryTagGroup[] EMPTY_GALLERY_TAG_GROUP_ARRAY = new GalleryTagGroup[0];
@@ -675,15 +677,47 @@ public class GalleryDetailParser {
                 previewSet = parseLargePreviewSet(previewClass.isEmpty() ? body : previewClass);
             }
             if (previewSet.size() == 0) {
+                previewSet = parsePageLinks(previewClass.isEmpty() ? body : previewClass);
+            }
+            if (previewSet.size() == 0) {
                 throw new ParseException("加载预览图失败", previewClass);
             }
             return previewSet;
 //            return parseLargePreviewSet(d, body);
         } catch (ParseException e) {
             ExceptionUtils.throwIfFatal(e);
-            return new NormalPreviewSet();
+            PreviewSet fallback = parsePageLinks(previewClass.isEmpty() ? body : previewClass);
+            return fallback.size() > 0 ? fallback : new NormalPreviewSet();
 //            return parseNormalPreviewSet(body);
         }
+    }
+
+    /**
+     * 新版详情页只有 /s/ 链接（#gdt），没有旧版 gdtm/gdtl 容器。
+     * 对下载来说只需要 pageUrl 里的 pToken，因此退化为只解析页码和链接。
+     */
+    private static PreviewSet parsePageLinks(String body) {
+        NormalPreviewSet previewSet = new NormalPreviewSet();
+        Matcher m = PATTERN_PAGE_LINK.matcher(body);
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        while (m.find()) {
+            String pageUrl = StringUtils.unescapeXml(StringUtils.trim(m.group(1)));
+            Matcher numberMatcher = PATTERN_PAGE_NUMBER.matcher(pageUrl);
+            if (!numberMatcher.find()) {
+                continue;
+            }
+            int index;
+            try {
+                index = Integer.parseInt(numberMatcher.group(1)) - 1;
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (index < 0 || !seen.add(index)) {
+                continue;
+            }
+            previewSet.addItem(index, "", 0, 0, 0, 0, pageUrl);
+        }
+        return previewSet;
     }
 
     public static PreviewSet parsePreviewSet(String body) {

@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v3.0（Phase 2 托盘/关窗继续下载完成；下载引擎进程级常驻）
+- 状态：v3.1（修复下载 pToken 缺失：MPV 失败时改用详情分页兜底；真实第 61 页下载通过）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -352,6 +352,7 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [x] `SpiderQueen` 下载路径：pToken/页 URL/509/换源/并发/`.ehviewer`（3 线程，真实两页验证）。
 - [x] `DownloadEngine` 基础版：队列/暂停/继续/删除/进度写库/下载页联动。
 - [x] 托盘 + 关窗继续下载（进程级 `DesktopDownloads`）。
+- [x] 修复下载失败：MPV `eeenope` + 新版详情页预览解析（详情分页兜底 pToken）。
 - [ ] 全局限速、队列排序、标签 UI、归档下载。
 - [ ] `ArchiverDownloader` + `ArchiveReader`（sevenzipjbinding）。
 - [x] 桌面托盘、后台下载、关闭窗口策略（继续下载，托盘退出结束）。

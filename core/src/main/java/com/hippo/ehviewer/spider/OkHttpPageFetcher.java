@@ -2,6 +2,7 @@ package com.hippo.ehviewer.spider;
 
 import com.hippo.ehviewer.client.EhEngine;
 import com.hippo.ehviewer.client.EhRequestBuilder;
+import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.exception.Image509Exception;
 import com.hippo.ehviewer.client.parser.GalleryMultiPageViewerParser;
 import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
@@ -27,6 +28,11 @@ public final class OkHttpPageFetcher implements PageFetcher {
     @Override
     public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) throws Throwable {
         return EhEngine.getGalleryPage(null, mClient, pageUrl, gid, galleryToken);
+    }
+
+    @Override
+    public GalleryDetail fetchDetail(String detailUrl) throws Throwable {
+        return EhEngine.getGalleryDetail(null, mClient, detailUrl);
     }
 
     @Override

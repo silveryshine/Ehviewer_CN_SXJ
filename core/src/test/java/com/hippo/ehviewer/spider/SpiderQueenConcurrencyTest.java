@@ -110,8 +110,7 @@ public class SpiderQueenConcurrencyTest {
         volatile boolean apiFallback;
 
         @Override
-        public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {
-            pageCalls.add(pageUrl);
+        public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {            pageCalls.add(pageUrl);
             GalleryPageParser.Result result = new GalleryPageParser.Result();
             if (sourceReload) {
                 if (pageCalls.size() == 1) {
@@ -127,6 +126,11 @@ public class SpiderQueenConcurrencyTest {
                 result.imageUrl = "https://img.example/" + pToken + ".jpg";
             }
             return result;
+        }
+
+        @Override
+        public com.hippo.ehviewer.client.data.GalleryDetail fetchDetail(String detailUrl) {
+            return null;
         }
 
         @Override

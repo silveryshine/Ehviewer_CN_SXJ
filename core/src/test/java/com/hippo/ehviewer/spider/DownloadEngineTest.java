@@ -87,6 +87,11 @@ public class DownloadEngineTest {
         }
 
         @Override
+        public com.hippo.ehviewer.client.data.GalleryDetail fetchDetail(String detailUrl) {
+            return null;
+        }
+
+        @Override
         public GalleryPageApiParser.Result fetchPageApi(long gid, int index, String pToken,
                                                         String showKey, String previousPToken) {
             return new GalleryPageApiParser.Result();

@@ -3,10 +3,12 @@ package com.hippo.ehviewer.spider;
 import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.data.PreviewSet;
 import com.hippo.ehviewer.client.exception.Image509Exception;
 import com.hippo.ehviewer.client.exception.ParseException;
 import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
 import com.hippo.ehviewer.client.parser.GalleryPageParser;
+import com.hippo.ehviewer.client.parser.GalleryPageUrlParser;
 import com.hippo.ehviewer.core.log.Logs;
 import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
@@ -64,6 +66,7 @@ public final class SpiderQueen implements AutoCloseable {
 
     private final Object mLock = new Object();
     private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
+    private final AtomicBoolean mTriedDetailPages = new AtomicBoolean(false);
     private final AtomicBoolean mCancelled = new AtomicBoolean(false);
 
     private volatile SpiderInfo mSpiderInfo;
@@ -303,8 +306,56 @@ public final class SpiderQueen implements AutoCloseable {
             if (isValidPToken(pToken)) {
                 return pToken;
             }
+
+            // MPV 不可用（例如返回 eeenope）时，用详情页分页的 20 张预览补 pToken。
+            if (mTriedDetailPages.compareAndSet(false, true)) {
+                fillFromDetailPages(info);
+                pToken = info.pTokenMap.get(index);
+                if (isValidPToken(pToken)) {
+                    return pToken;
+                }
+            }
         }
         throw new ParseException("No pToken for page " + index, null);
+    }
+
+    private void fillFromDetailPages(SpiderInfo info) {
+        int pages = info.pages > 0 ? info.pages : mPages;
+        if (pages <= 0) {
+            return;
+        }
+        int maxPage = Math.min(100, (pages + 19) / 20 + 1);
+        for (int page = 0; page <= maxPage; page++) {
+            try {
+                GalleryDetail detail = mFetcher.fetchDetail(
+                        EhUrl.getGalleryDetailUrl(mGalleryInfo.gid, mGalleryInfo.token, page, false));
+                if (detail == null) {
+                    break;
+                }
+                int before = info.pTokenMap.size();
+                mergePreview(info, detail.SpiderInfoPreviewSet);
+                mergePreview(info, detail.previewSet);
+                if (info.pTokenMap.size() == before && page > 0) {
+                    break;
+                }
+            } catch (Throwable e) {
+                Logs.w(TAG, "Can't fill pToken from detail page " + page, e);
+                break;
+            }
+        }
+        persistLocked();
+    }
+
+    private static void mergePreview(SpiderInfo info, PreviewSet previewSet) {
+        if (previewSet == null) {
+            return;
+        }
+        for (int i = 0; i < previewSet.size(); i++) {
+            GalleryPageUrlParser.Result result = GalleryPageUrlParser.parse(previewSet.getPageUrlAt(i));
+            if (result != null && isValidPToken(result.pToken)) {
+                info.pTokenMap.put(result.page, result.pToken);
+            }
+        }
     }
 
     private String safePToken(int index) {
