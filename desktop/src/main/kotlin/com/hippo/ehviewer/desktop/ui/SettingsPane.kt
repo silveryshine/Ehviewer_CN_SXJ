@@ -61,6 +61,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var cookieInput by remember { mutableStateOf("") }
+    var tagTranslationEnabled by remember { mutableStateOf(CoreSettings.getShowTagTranslations()) }
     var filters by remember { mutableStateOf<List<Filter>>(emptyList()) }
     var blacklist by remember { mutableStateOf<List<BlackList>>(emptyList()) }
     var filterMode by remember { mutableStateOf(0) }
@@ -418,6 +419,16 @@ fun SettingsPane(viewModel: MainViewModel) {
                 "用于搜索框中文/英文标签自动补全；首次使用需要下载翻译数据。",
                 style = MaterialTheme.typography.bodySmall,
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = tagTranslationEnabled,
+                    onCheckedChange = {
+                        tagTranslationEnabled = it
+                        CoreSettings.setShowTagTranslations(it)
+                    },
+                )
+                Text("详情页显示标签中文翻译")
+            }
             Button(onClick = { viewModel.loadTagDatabase(true) }) { Text("更新标签翻译") }
         }
 

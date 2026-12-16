@@ -49,6 +49,7 @@ import com.hippo.ehviewer.dao.DownloadInfo
 @Composable
 fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
     var query by remember { mutableStateOf("") }
+    var showTagSelector by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (viewModel.route == Route.List && viewModel.listState.items.isEmpty()) {
@@ -77,6 +78,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         onSearch = { viewModel.search(query) },
                         onRefresh = viewModel::loadHome,
                         onAdvanced = viewModel::openSearchDialog,
+                        onTagSelector = { showTagSelector = true },
                     )
                     when (val route = viewModel.route) {
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
@@ -91,6 +93,13 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
             ArchiveDownloadDialog(viewModel)
             FavoriteDialog(viewModel)
             SearchDialog(viewModel)
+            if (showTagSelector) {
+                TagSelectorDialog(
+                    viewModel = viewModel,
+                    onDismiss = { showTagSelector = false },
+                    onSelect = { query = appendTagToken(query, it) },
+                )
+            }
         }
     }
 
@@ -163,6 +172,7 @@ private fun TopBar(
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
     onAdvanced: () -> Unit,
+    onTagSelector: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(12.dp),
@@ -178,6 +188,7 @@ private fun TopBar(
         )
         Button(onClick = onSearch) { Text("搜索") }
         Button(onClick = onAdvanced) { Text("高级") }
+        Button(onClick = onTagSelector) { Text("标签") }
         Button(onClick = onRefresh) { Text("刷新") }
     }
 }
@@ -279,6 +290,7 @@ private fun GalleryCard(info: GalleryInfo, onClick: () -> Unit) {
 @Composable
 private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
     val state = viewModel.detailState
+    val tagDbReady = viewModel.tagDatabaseReady
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = viewModel::backToList) { Text("返回") }
@@ -361,7 +373,16 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                             append(": ")
                             for (i in 0 until group.size()) {
                                 if (i > 0) append(", ")
-                                append(group.getTagAt(i))
+                                val tag = group.getTagAt(i)
+                                append(tag)
+                                if (tagDbReady) {
+                                    val translated = viewModel.tagTranslation(group.groupName, tag)
+                                    if (!translated.isNullOrBlank() && translated != tag) {
+                                        append("（")
+                                        append(translated)
+                                        append("）")
+                                    }
+                                }
                             }
                         }
                         Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))

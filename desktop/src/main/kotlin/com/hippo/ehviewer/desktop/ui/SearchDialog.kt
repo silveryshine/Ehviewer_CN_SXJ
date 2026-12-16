@@ -52,6 +52,7 @@ fun SearchDialog(viewModel: MainViewModel) {
     var searchTags by remember { mutableStateOf(true) }
     var searchDesc by remember { mutableStateOf(false) }
     var quickName by remember { mutableStateOf("") }
+    var selectorOpen by remember { mutableStateOf(false) }
 
     fun params() = AdvancedSearchParams(
         keyword = keyword,
@@ -80,6 +81,7 @@ fun SearchDialog(viewModel: MainViewModel) {
                     label = "关键词 / 标签 / 上传者",
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Button(onClick = { selectorOpen = true }) { Text("标签选择器") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = uploaderMode, onCheckedChange = { uploaderMode = it })
                     Text("按上传者搜索")
@@ -164,4 +166,11 @@ fun SearchDialog(viewModel: MainViewModel) {
             TextButton(onClick = viewModel::closeSearchDialog) { Text("关闭") }
         },
     )
+    if (selectorOpen) {
+        TagSelectorDialog(
+            viewModel = viewModel,
+            onDismiss = { selectorOpen = false },
+            onSelect = { keyword = appendTagToken(keyword, it) },
+        )
+    }
 }

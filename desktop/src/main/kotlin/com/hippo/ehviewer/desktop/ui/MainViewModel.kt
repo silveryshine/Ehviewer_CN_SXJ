@@ -18,6 +18,7 @@ import com.hippo.ehviewer.client.data.ArchiverData
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
+import com.hippo.ehviewer.client.data.Tag
 import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.client.exception.Image509Exception
@@ -444,6 +445,13 @@ class MainViewModel {
         if (query.isBlank()) return emptyList()
         return tagDatabase?.suggest(query).orEmpty()
     }
+
+    fun tagTranslation(namespace: String, tag: String): String? {
+        if (!CoreSettings.getShowTagTranslations()) return null
+        return tagDatabase?.getTranslation(namespace, tag)
+    }
+
+    fun allTags(): List<Tag> = tagDatabase?.tagList.orEmpty()
 
     fun closeSearchDialog() {
         searchDialogOpen = false
