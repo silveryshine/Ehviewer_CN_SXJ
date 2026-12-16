@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.desktop.archive.ArchiveTask
+import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -130,6 +132,10 @@ fun DownloadsPane(viewModel: MainViewModel) {
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
+
+        viewModel.archiveTask
+            ?.takeIf { it.status != ArchiveTaskStatus.DONE && it.status != ArchiveTaskStatus.CANCELLED }
+            ?.let { ArchiveTaskCard(it, viewModel) }
 
         when {
             state.loading && state.items.isEmpty() -> CenterBox {
@@ -335,6 +341,51 @@ private fun isCurrentOrigin(info: DownloadInfo, resolution: String?): Boolean = 
     DownloadInfo.IMAGE_MODE_ORIGIN -> true
     DownloadInfo.IMAGE_MODE_NORMAL -> false
     else -> resolution != null && !resolution.startsWith("1280×")
+}
+
+@Composable
+private fun ArchiveTaskCard(task: ArchiveTask, viewModel: MainViewModel) {
+    Card(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("归档下载", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.width(8.dp))
+                Text(archiveStatusLabel(task), style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.weight(1f))
+                if (task.status == ArchiveTaskStatus.DOWNLOADING) {
+                    Button(onClick = viewModel::pauseArchiveDownload) { Text("暂停") }
+                }
+                if (task.status == ArchiveTaskStatus.PAUSED || task.status == ArchiveTaskStatus.FAILED) {
+                    Button(onClick = viewModel::resumeArchiveDownload) { Text("继续") }
+                }
+                Spacer(Modifier.width(6.dp))
+                Button(onClick = viewModel::cancelArchiveDownload) { Text("取消") }
+            }
+            Text(task.title ?: "(无标题)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val progress = task.progress
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            task.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            task.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+private fun archiveStatusLabel(task: ArchiveTask): String = when (task.status) {
+    ArchiveTaskStatus.DOWNLOADING -> "下载中"
+    ArchiveTaskStatus.PAUSED -> "已暂停"
+    ArchiveTaskStatus.EXTRACTING -> "解压中"
+    ArchiveTaskStatus.FAILED -> "失败"
+    ArchiveTaskStatus.DONE -> "完成"
+    ArchiveTaskStatus.CANCELLED -> "已取消"
 }
 
 private fun chooseArchive(): File? {

@@ -1,5 +1,8 @@
 # Phase 2 进展：归档下载（解压为普通目录）
 
+> 后续改进（暂停/续传/取消、空间检查、下载页进度、立即入库、失败清理）见
+> [PHASE2_ARCHIVE_ROBUSTNESS_REPORT.md](PHASE2_ARCHIVE_ROBUSTNESS_REPORT.md)。
+
 日期：2026-12-16
 
 ## 结论

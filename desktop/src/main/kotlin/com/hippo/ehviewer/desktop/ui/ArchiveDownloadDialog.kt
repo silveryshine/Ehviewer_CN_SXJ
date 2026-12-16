@@ -18,10 +18,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 
 @Composable
 fun ArchiveDownloadDialog(viewModel: MainViewModel) {
     val state = viewModel.archiveUi ?: return
+    val task = viewModel.archiveTask
     AlertDialog(
         onDismissRequest = viewModel::closeArchiveDialog,
         title = { Text("归档下载") },
@@ -36,7 +38,7 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 state.data?.let { data ->
-                    if (!state.active) {
+                    if (task == null && !state.active) {
                         Text("原档：费用 ${data.originalCost ?: "?"} · ${data.originalSize ?: "?"}")
                         Button(
                             onClick = { viewModel.startArchiveDownload(true) },
@@ -49,7 +51,32 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                         ) { Text("下载重采样") }
                     }
                 }
-                if (state.active || state.progress != null) {
+                if (task != null && task.status != ArchiveTaskStatus.DONE &&
+                    task.status != ArchiveTaskStatus.CANCELLED
+                ) {
+                    Text(archiveTaskStatusText(task.status))
+                    val progress = task.progress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    task.message?.let { Text(it) }
+                    task.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Row {
+                        if (task.status == ArchiveTaskStatus.DOWNLOADING) {
+                            Button(onClick = viewModel::pauseArchiveDownload) { Text("暂停") }
+                        }
+                        if (task.status == ArchiveTaskStatus.PAUSED || task.status == ArchiveTaskStatus.FAILED) {
+                            Button(onClick = viewModel::resumeArchiveDownload) { Text("继续") }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = viewModel::cancelArchiveDownload) { Text("取消") }
+                    }
+                } else if (state.active || state.progress != null) {
                     val progress = state.progress
                     if (progress != null) {
                         LinearProgressIndicator(
@@ -64,10 +91,16 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = viewModel::closeArchiveDialog,
-                enabled = !state.active,
-            ) { Text("关闭") }
+            TextButton(onClick = viewModel::closeArchiveDialog) { Text("关闭") }
         },
     )
+}
+
+private fun archiveTaskStatusText(status: ArchiveTaskStatus): String = when (status) {
+    ArchiveTaskStatus.DOWNLOADING -> "下载中"
+    ArchiveTaskStatus.PAUSED -> "已暂停"
+    ArchiveTaskStatus.EXTRACTING -> "解压中"
+    ArchiveTaskStatus.FAILED -> "下载失败"
+    ArchiveTaskStatus.DONE -> "完成"
+    ArchiveTaskStatus.CANCELLED -> "已取消"
 }
