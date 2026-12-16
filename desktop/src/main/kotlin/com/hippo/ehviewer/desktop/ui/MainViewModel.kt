@@ -1123,7 +1123,22 @@ class MainViewModel {
             val repos = DesktopBootstrap.get().repositories
             val items = withContext(Dispatchers.IO) {
                 syncFinishedDownloadsToLibrary(repos)
-                repos.library().getAll()
+                val list = repos.library().getAll()
+                for (item in list) {
+                    if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
+                        item.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN
+                    ) {
+                        val resolution = probeResolution(item) ?: continue
+                        val width = resolution.substringBefore('×').toIntOrNull() ?: continue
+                        item.imageMode = if (width > 1280) {
+                            DownloadInfo.IMAGE_MODE_ORIGIN
+                        } else {
+                            DownloadInfo.IMAGE_MODE_NORMAL
+                        }
+                        repos.library().upsert(item)
+                    }
+                }
+                list
             }
             withContext(Dispatchers.Swing) {
                 libraryState = libraryState.copy(loading = false, items = items, error = null)
@@ -1140,9 +1155,17 @@ class MainViewModel {
             }
             val existing = repos.library().get(info.gid)
             if (existing != null) {
+                var changed = false
                 if (existing.sourcePath == null) {
                     existing.sourcePath = dirnames[info.gid]
                     existing.downloadDirname = existing.sourcePath
+                    changed = true
+                }
+                if (existing.imageMode != info.imageMode) {
+                    existing.imageMode = info.imageMode
+                    changed = true
+                }
+                if (changed) {
                     repos.library().upsert(existing)
                 }
                 continue
@@ -1204,11 +1227,14 @@ class MainViewModel {
         }
     }
 
-    fun redownloadLibraryItem(item: LibraryItem, origin: Boolean) {
-        redownloadLibraryItems(listOf(item), origin)
+    fun redownloadLibraryItem(item: LibraryItem) {
+        redownloadLibraryItemsReverse(listOf(item))
     }
 
-    fun redownloadLibraryItems(items: List<LibraryItem>, origin: Boolean) {
+    fun isLibraryOrigin(item: LibraryItem): Boolean =
+        item.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN
+
+    fun redownloadLibraryItemsReverse(items: List<LibraryItem>) {
         val candidates = items.filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
         if (candidates.isEmpty()) {
             libraryState = libraryState.copy(message = "归档条目不能重下")
@@ -1221,6 +1247,7 @@ class MainViewModel {
                 val engine = engine()
                 var count = 0
                 for (item in candidates) {
+                    val targetOrigin = !isLibraryOrigin(item)
                     val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
                     dir?.children()?.forEach { child ->
                         if (!child.isDirectory()) {
@@ -1228,15 +1255,20 @@ class MainViewModel {
                         }
                     }
                     engine.delete(item.gid)
-                    engine.enqueue(item, item.label ?: "default", origin)
+                    engine.enqueue(item, item.label ?: "default", targetOrigin)
                     item.lastPage = 0
+                    item.imageMode = if (targetOrigin) {
+                        DownloadInfo.IMAGE_MODE_ORIGIN
+                    } else {
+                        DownloadInfo.IMAGE_MODE_NORMAL
+                    }
                     platform.repositories.library().upsert(item)
                     count++
                 }
                 count
             }
             libraryState = libraryState.copy(
-                message = "已加入下载队列：$queued 项" +
+                message = "已按各自当前档位反向重下：$queued 项" +
                     if (skipped > 0) "，跳过 $skipped 个归档" else "",
             )
             refreshDownloads()
@@ -1405,7 +1437,7 @@ class MainViewModel {
             result
         }
 
-    private fun probeResolution(info: DownloadInfo): String? {
+    private fun probeResolution(info: GalleryInfo): String? {
         return try {
             val platform = DesktopBootstrap.get()
             val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return null

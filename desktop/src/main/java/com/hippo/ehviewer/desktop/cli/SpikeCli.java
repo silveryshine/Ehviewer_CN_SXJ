@@ -201,6 +201,7 @@ public final class SpikeCli {
                         + " source=" + item.sourceType
                         + " pages=" + item.pages
                         + " lastPage=" + item.lastPage
+                        + " mode=" + item.imageMode
                         + " path=" + item.sourcePath);
             }
             System.exit(0);

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -21,7 +20,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +47,6 @@ fun LibraryPane(viewModel: MainViewModel) {
     var sort by remember { mutableStateOf(LibrarySort.LAST_READ) }
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var redownloadTargets by remember { mutableStateOf<List<LibraryItem>?>(null) }
 
     val items = remember(state.items, query, sort) {
         state.items
@@ -113,8 +110,8 @@ fun LibraryPane(viewModel: MainViewModel) {
                 Button(onClick = { selected = emptySet() }) { Text("清空") }
                 Button(
                     enabled = chosen.isNotEmpty(),
-                    onClick = { redownloadTargets = chosen },
-                ) { Text("批量重下") }
+                    onClick = { viewModel.redownloadLibraryItemsReverse(chosen) },
+                ) { Text("批量反向重下") }
                 Button(
                     enabled = chosen.isNotEmpty(),
                     onClick = {
@@ -147,31 +144,10 @@ fun LibraryPane(viewModel: MainViewModel) {
                         onSelect = { checked ->
                             selected = if (checked) selected + item.gid else selected - item.gid
                         },
-                        onRedownload = { redownloadTargets = listOf(item) },
                     )
                 }
             }
         }
-    }
-
-    redownloadTargets?.let { targets ->
-        AlertDialog(
-            onDismissRequest = { redownloadTargets = null },
-            title = { Text("重下 ${targets.size} 项") },
-            text = { Text("选择下载分辨率。归档条目会被跳过。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.redownloadLibraryItems(targets, false)
-                    redownloadTargets = null
-                }) { Text("1280") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    viewModel.redownloadLibraryItems(targets, true)
-                    redownloadTargets = null
-                }) { Text("原图") }
-            },
-        )
     }
 }
 
@@ -182,7 +158,6 @@ private fun LibraryCard(
     selectionMode: Boolean,
     selected: Boolean,
     onSelect: (Boolean) -> Unit,
-    onRedownload: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
@@ -219,7 +194,9 @@ private fun LibraryCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = { viewModel.openLibraryItem(item) }) { Text("阅读") }
                     if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
-                        Button(onClick = onRedownload) { Text("重下") }
+                        Button(onClick = { viewModel.redownloadLibraryItem(item) }) {
+                            Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
+                        }
                     }
                     Button(onClick = { viewModel.removeLibraryItem(item) }) { Text("移出库") }
                 }
