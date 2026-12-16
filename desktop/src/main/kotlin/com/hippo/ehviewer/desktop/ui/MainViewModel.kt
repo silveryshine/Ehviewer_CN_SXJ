@@ -22,6 +22,7 @@ import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
+import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.SpiderDen
@@ -153,6 +154,7 @@ class MainViewModel {
     private var readerJob: Job? = null
     private var readerGeneration = 0
     private var readerQueen: SpiderQueen? = null
+    private var readerOriginImage = true
     private val readerCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ImageBitmap>?): Boolean =
@@ -378,6 +380,7 @@ class MainViewModel {
             }
             val pages = (0 until total).map { index -> ReaderPage(index, localByIndex[index]?.file) }
             val online = pages.any { it.file == null }
+            readerOriginImage = CoreSettings.getDownloadOriginImage()
             if (online) {
                 val platform = DesktopBootstrap.get()
                 val queen = SpiderQueen(platform.storage(), info, platform.http().client())
@@ -684,14 +687,32 @@ class MainViewModel {
 
     private fun decodeReaderPage(page: ReaderPage): DecodeResult {
         return try {
-            val bytes = page.file?.openInputStream()?.use { it.readBytes() }
-                ?: readerQueen?.fetchPageBytes(page.index)
-                ?: return DecodeResult(null, "没有可用的图片来源")
-            DecodeResult(
-                org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
-                null,
-            )
+            var cacheHit = false
+            var cacheMiss = false
+            val bytes = if (page.file != null) {
+                page.file.openInputStream().use { it.readBytes() }
+            } else {
+                val info = readerState?.info ?: return DecodeResult(null, "阅读器状态丢失")
+                val cached = ReadPageCache.get(info.gid, page.index, readerOriginImage)
+                if (cached != null) {
+                    cacheHit = true
+                    logger.info("read cache hit: gid={}, index={}", info.gid, page.index)
+                    cached
+                } else {
+                    cacheMiss = true
+                    readerQueen?.fetchPageBytes(page.index)
+                        ?: return DecodeResult(null, "没有可用的图片来源")
+                }
+            }
+            val bitmap = org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+            if (cacheMiss && !cacheHit && page.file == null) {
+                readerState?.info?.let { ReadPageCache.put(it.gid, page.index, readerOriginImage, bytes) }
+            }
+            DecodeResult(bitmap, null)
         } catch (e: Throwable) {
+            readerState?.info?.let { info ->
+                ReadPageCache.remove(info.gid, page.index, readerOriginImage)
+            }
             DecodeResult(null, describeReaderError(e))
         }
     }

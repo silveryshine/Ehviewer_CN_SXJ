@@ -14,7 +14,12 @@ object DesktopDownloads {
     fun get(): DownloadEngine {
         engine?.let { return it }
         val platform = DesktopBootstrap.get()
-        val created = DownloadEngine(platform.storage(), platform.repositories, platform.http().client())
+        val created = DownloadEngine(
+            platform.storage(),
+            platform.repositories,
+            platform.http().client(),
+            ReadPageCache,
+        )
         created.resumePending()
         engine = created
         return created

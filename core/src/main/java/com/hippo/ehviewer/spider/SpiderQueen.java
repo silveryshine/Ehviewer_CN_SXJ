@@ -64,6 +64,7 @@ public final class SpiderQueen implements AutoCloseable {
     private final SpiderDen mSpiderDen;
     private final ExecutorService mExecutor;
     private final boolean mDownloadOriginImage;
+    private final PageCacheReader mPageCacheReader;
 
     private final Object mLock = new Object();
     private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
@@ -75,22 +76,28 @@ public final class SpiderQueen implements AutoCloseable {
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient) {
         this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS,
-                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
+                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage(), null);
     }
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads) {
         this(storage, galleryInfo, fetcher, threads,
-                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
+                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage(), null);
     }
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads,
                        boolean downloadOriginImage) {
+        this(storage, galleryInfo, fetcher, threads, downloadOriginImage, null);
+    }
+
+    public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads,
+                       boolean downloadOriginImage, PageCacheReader pageCacheReader) {
         mStorage = storage;
         mGalleryInfo = galleryInfo;
         mFetcher = fetcher;
         mSpiderDen = new SpiderDen(storage, galleryInfo);
         mPages = galleryInfo.pages > 0 ? galleryInfo.pages : -1;
         mDownloadOriginImage = downloadOriginImage;
+        mPageCacheReader = pageCacheReader;
         mExecutor = Executors.newFixedThreadPool(Math.max(1, threads), runnable -> {
             Thread thread = new Thread(runnable, "spider-queen");
             thread.setDaemon(true);
@@ -149,6 +156,12 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     public byte[] fetchPageBytes(int index) throws Throwable {
+        if (mPageCacheReader != null) {
+            byte[] cached = mPageCacheReader.get(mGalleryInfo.gid, index, mDownloadOriginImage);
+            if (cached != null && cached.length > 0) {
+                return cached;
+            }
+        }
         String pToken = ensurePToken(index);
         String pageUrl = EhUrl.getPageUrl(mGalleryInfo.gid, index, pToken);
 

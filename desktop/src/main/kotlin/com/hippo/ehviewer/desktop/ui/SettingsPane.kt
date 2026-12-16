@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.desktop.DesktopBootstrap
+import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var fileWins by remember { mutableStateOf(false) }
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
+    var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
     val loggedIn = platform.cookieCount("e-hentai.org") > 0
 
@@ -127,6 +129,21 @@ fun SettingsPane(viewModel: MainViewModel) {
                     message = "缩略图缓存已清空"
                 }
             }) { Text("清空缓存") }
+        }
+
+        SettingsSection("阅读缓存") {
+            Text(formatSize(readCacheSize), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "在线阅读时缓存页面，下载同档位时优先复用。上限约 1GB。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = {
+                scope.launch {
+                    ReadPageCache.clear()
+                    readCacheSize = ReadPageCache.sizeBytes()
+                    message = "阅读缓存已清空"
+                }
+            }) { Text("清空阅读缓存") }
         }
 
         SettingsSection("账号") {

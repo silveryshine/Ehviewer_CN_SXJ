@@ -38,6 +38,7 @@ public final class DownloadEngine implements AutoCloseable {
     private final Repositories mRepositories;
     private final PageFetcher mFetcher;
     private final int mPageThreads;
+    private final PageCacheReader mPageCacheReader;
 
     private final ConcurrentHashMap<Long, Task> mTasks = new ConcurrentHashMap<>();
     private final LinkedBlockingDeque<Long> mQueue = new LinkedBlockingDeque<>();
@@ -47,14 +48,25 @@ public final class DownloadEngine implements AutoCloseable {
     private volatile Listener mListener;
 
     public DownloadEngine(Storage storage, Repositories repositories, OkHttpClient client) {
-        this(storage, repositories, new OkHttpPageFetcher(client), DEFAULT_PAGE_THREADS);
+        this(storage, repositories, new OkHttpPageFetcher(client), DEFAULT_PAGE_THREADS, null);
+    }
+
+    public DownloadEngine(Storage storage, Repositories repositories, OkHttpClient client,
+                          PageCacheReader pageCacheReader) {
+        this(storage, repositories, new OkHttpPageFetcher(client), DEFAULT_PAGE_THREADS, pageCacheReader);
     }
 
     public DownloadEngine(Storage storage, Repositories repositories, PageFetcher fetcher, int pageThreads) {
+        this(storage, repositories, fetcher, pageThreads, null);
+    }
+
+    public DownloadEngine(Storage storage, Repositories repositories, PageFetcher fetcher, int pageThreads,
+                          PageCacheReader pageCacheReader) {
         mStorage = storage;
         mRepositories = repositories;
         mFetcher = fetcher;
         mPageThreads = Math.max(1, pageThreads);
+        mPageCacheReader = pageCacheReader;
         mWorker = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "download-engine");
             thread.setDaemon(true);
@@ -193,7 +205,8 @@ public final class DownloadEngine implements AutoCloseable {
         persist(task);
         notifyChanged();
 
-        task.queen = new SpiderQueen(mStorage, task.info, mFetcher, mPageThreads, task.originImage);
+        task.queen = new SpiderQueen(
+                mStorage, task.info, mFetcher, mPageThreads, task.originImage, mPageCacheReader);
         task.info.imageMode = task.originImage
                 ? DownloadInfo.IMAGE_MODE_ORIGIN
                 : DownloadInfo.IMAGE_MODE_NORMAL;
