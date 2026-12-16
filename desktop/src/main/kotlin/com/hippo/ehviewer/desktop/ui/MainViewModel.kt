@@ -15,14 +15,17 @@ import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
+import com.hippo.ehviewer.client.exception.Image509Exception
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.core.platform.StorageRef
+import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.spider.SpiderInfo
 import com.hippo.ehviewer.spider.SpiderQueen
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,7 +146,9 @@ class MainViewModel {
         private set
 
     val readerPageBitmaps = mutableStateMapOf<Int, ImageBitmap>()
+    val readerPageErrors = mutableStateMapOf<Int, String>()
     private val readerPageLoading = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    private var progressSaveJob: Job? = null
 
     private var readerJob: Job? = null
     private var readerGeneration = 0
@@ -327,6 +332,7 @@ class MainViewModel {
         val generation = readerGeneration
         readerCache.clear()
         readerPageBitmaps.clear()
+        readerPageErrors.clear()
         readerPageLoading.clear()
         readerState = ReaderUiState(
             info = info,
@@ -378,7 +384,7 @@ class MainViewModel {
                 detail?.let { queen.setDetail(it) }
                 readerQueen = queen
             }
-            val saved = DesktopBootstrap.get().settings().getInt(progressKey(info.gid), 0)
+            val saved = withContext(Dispatchers.IO) { readReaderProgress(info, pages.size) }
             val index = saved.coerceIn(0, pages.lastIndex)
             logger.info("reader opened: gid={}, pages={}, index={}", info.gid, pages.size, index)
             logger.info("reader mode={}, direction={}, online={}",
@@ -435,6 +441,56 @@ class MainViewModel {
         if (state.index != index) {
             readerState = state.copy(index = index)
         }
+        val info = state.info
+        progressSaveJob?.cancel()
+        progressSaveJob = scope.launch {
+            delay(300)
+            withContext(Dispatchers.IO) { writeReaderProgress(info, index) }
+        }
+    }
+
+    private fun readReaderProgress(info: GalleryInfo, total: Int): Int {
+        val platform = DesktopBootstrap.get()
+        try {
+            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
+            if (dir != null) {
+                val file = dir.child(SpiderInfo.SPIDER_INFO_FILENAME)
+                if (file.exists()) {
+                    val header = SpiderInfo.readHeader(file)
+                    if (header != null && header.startPage in 1 until total) {
+                        return header.startPage
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // fall back to settings
+        }
+        return platform.settings().getInt(progressKey(info.gid), 0)
+    }
+
+    private fun writeReaderProgress(info: GalleryInfo, index: Int) {
+        val platform = DesktopBootstrap.get()
+        try {
+            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return
+            val file = dir.child(SpiderInfo.SPIDER_INFO_FILENAME)
+            val spider = if (file.exists()) {
+                SpiderInfo.read(file) ?: return
+            } else {
+                SpiderInfo().apply {
+                    gid = info.gid
+                    token = info.token
+                    pages = info.pages
+                    pTokenMap = SparseArray(0)
+                }
+            }
+            if (spider.pages <= 0) {
+                spider.pages = info.pages
+            }
+            spider.startPage = index
+            spider.writeNewSpiderInfoToLocal(SpiderDen(platform.storage(), info))
+        } catch (e: Exception) {
+            // progress persistence must not break reading
+        }
     }
 
     fun toggleReaderContinuous() {
@@ -477,7 +533,8 @@ class MainViewModel {
         val state = readerState ?: return null
         val page = state.pages.getOrNull(index) ?: return null
         readerCache[index]?.let { return it }
-        val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(page) } ?: return null
+        val result = withContext(Dispatchers.IO) { decodeReaderPage(page) }
+        val bitmap = result.bitmap ?: return null
         readerCache[index] = bitmap
         return bitmap
     }
@@ -490,6 +547,7 @@ class MainViewModel {
         readerGeneration++
         readerCache.clear()
         readerPageBitmaps.clear()
+        readerPageErrors.clear()
         readerPageLoading.clear()
         readerState = null
         route = backRoute
@@ -505,19 +563,40 @@ class MainViewModel {
         }
         val generation = readerGeneration
         scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
+            val result = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
             if (generation != readerGeneration) {
                 readerPageLoading.remove(index)
                 return@launch
             }
-            logger.info("continuous page {} loaded={}", index, bitmap != null)
+            logger.info("continuous page {} loaded={}", index, result.bitmap != null)
             withContext(Dispatchers.Swing) {
-                if (generation == readerGeneration && bitmap != null) {
-                    readerPageBitmaps[index] = bitmap
-                    trimReaderPages(index)
+                if (generation == readerGeneration) {
+                    if (result.bitmap != null) {
+                        readerPageBitmaps[index] = result.bitmap
+                        readerPageErrors.remove(index)
+                        trimReaderPages(index)
+                    } else {
+                        readerPageErrors[index] = result.error ?: "加载失败"
+                    }
                 }
                 readerPageLoading.remove(index)
             }
+        }
+    }
+
+    fun retryReaderPage(index: Int) {
+        val state = readerState ?: return
+        if (index !in state.pages.indices) return
+        readerCache.remove(index)
+        readerPageBitmaps.remove(index)
+        readerPageErrors.remove(index)
+        when (state.mode) {
+            ReaderMode.CONTINUOUS -> ensureReaderPage(index)
+            ReaderMode.DOUBLE -> {
+                ensureReaderPage(index)
+                (index + 1).takeIf { it <= state.pages.lastIndex }?.let { ensureReaderPage(it) }
+            }
+            ReaderMode.SINGLE -> loadReaderPage(index)
         }
     }
 
@@ -536,7 +615,7 @@ class MainViewModel {
         if (index !in state.pages.indices) return
         readerJob?.cancel()
         val generation = readerGeneration
-        DesktopBootstrap.get().settings().putInt(progressKey(state.info.gid), index)
+        saveReaderProgress(index)
         val cached = readerCache[index]
         readerState = state.copy(index = index, bitmap = cached, loading = cached == null, error = null)
         if (cached != null) {
@@ -544,10 +623,11 @@ class MainViewModel {
             return
         }
         readerJob = scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
+            val result = withContext(Dispatchers.IO) { decodeReaderPage(state.pages[index]) }
             if (generation != readerGeneration) {
                 return@launch
             }
+            val bitmap = result.bitmap
             logger.info("reader page {} decoded={} size={}", index, bitmap != null, state.pages.size)
             if (bitmap != null) {
                 readerCache[index] = bitmap
@@ -557,7 +637,7 @@ class MainViewModel {
                     readerState = readerState?.copy(
                         bitmap = bitmap,
                         loading = false,
-                        error = if (bitmap == null) "图片解码失败" else null,
+                        error = if (bitmap == null) result.error ?: "图片加载失败" else null,
                     )
                 }
             }
@@ -577,7 +657,7 @@ class MainViewModel {
                 continue
             }
             scope.launch(Dispatchers.IO) {
-                val bitmap = decodeReaderPage(state.pages[target]) ?: return@launch
+                val bitmap = decodeReaderPage(state.pages[target]).bitmap ?: return@launch
                 if (generation == readerGeneration) {
                     readerCache[target] = bitmap
                 }
@@ -600,15 +680,27 @@ class MainViewModel {
             .sortedBy { it.index }
     }
 
-    private fun decodeReaderPage(page: ReaderPage): ImageBitmap? {
+    private data class DecodeResult(val bitmap: ImageBitmap?, val error: String?)
+
+    private fun decodeReaderPage(page: ReaderPage): DecodeResult {
         return try {
             val bytes = page.file?.openInputStream()?.use { it.readBytes() }
                 ?: readerQueen?.fetchPageBytes(page.index)
-                ?: return null
-            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-        } catch (e: Exception) {
-            null
+                ?: return DecodeResult(null, "没有可用的图片来源")
+            DecodeResult(
+                org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap(),
+                null,
+            )
+        } catch (e: Throwable) {
+            DecodeResult(null, describeReaderError(e))
         }
+    }
+
+    private fun describeReaderError(e: Throwable): String = when (e) {
+        is Image509Exception -> "图片服务器 509（配额限制），请稍后重试"
+        is java.net.SocketTimeoutException -> "网络超时，请重试"
+        is java.io.IOException -> e.message ?: "网络错误，请重试"
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     private fun progressKey(gid: Long): String = "reader_progress_$gid"

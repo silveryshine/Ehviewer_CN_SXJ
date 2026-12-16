@@ -306,11 +306,14 @@ fun ReaderPane(viewModel: MainViewModel) {
         }
 
         state.error?.let { error ->
-            Text(
-                error,
-                color = Color.White,
+            Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
-            )
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(error, color = Color.White)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { viewModel.retryReaderPage(state.index) }) { Text("重试") }
+            }
         }
 
         Row(
@@ -445,16 +448,23 @@ private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
 @Composable
 private fun DoubleSlot(viewModel: MainViewModel, index: Int, modifier: Modifier) {
     val image = viewModel.readerPageBitmaps[index]
+    val error = viewModel.readerPageErrors[index]
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        if (image != null) {
-            Image(
+        when {
+            image != null -> Image(
                 bitmap = image,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Fit,
             )
-        } else {
-            CircularProgressIndicator()
+
+            error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(error, color = Color.White)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { viewModel.retryReaderPage(index) }) { Text("重试") }
+            }
+
+            else -> CircularProgressIndicator()
         }
     }
 }
@@ -465,8 +475,9 @@ private fun ContinuousPage(viewModel: MainViewModel, index: Int) {
         viewModel.ensureReaderPage(index)
     }
     val image = viewModel.readerPageBitmaps[index]
-    if (image != null) {
-        Image(
+    val error = viewModel.readerPageErrors[index]
+    when {
+        image != null -> Image(
             bitmap = image,
             contentDescription = null,
             modifier = Modifier
@@ -474,8 +485,19 @@ private fun ContinuousPage(viewModel: MainViewModel, index: Int) {
                 .aspectRatio(image.width.toFloat() / image.height),
             contentScale = ContentScale.FillWidth,
         )
-    } else {
-        Box(
+
+        error != null -> Box(
+            Modifier.fillMaxWidth().height(240.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(error, color = Color.White)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { viewModel.retryReaderPage(index) }) { Text("重试") }
+            }
+        }
+
+        else -> Box(
             Modifier.fillMaxWidth().height(480.dp),
             contentAlignment = Alignment.Center,
         ) {
