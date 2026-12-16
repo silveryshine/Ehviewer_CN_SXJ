@@ -27,6 +27,9 @@ import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
+import com.hippo.ehviewer.desktop.ArchiveHandle
+import com.hippo.ehviewer.desktop.SevenZipArchiveHandle
+import com.hippo.ehviewer.desktop.ZipArchiveHandle
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.SpiderDen
@@ -181,7 +184,7 @@ class MainViewModel {
     private var readerGeneration = 0
     private var readerQueen: SpiderQueen? = null
     private var readerOriginImage = true
-    private var zipArchive: java.util.zip.ZipFile? = null
+    private var archiveHandle: ArchiveHandle? = null
     private var archiveProgressKey: String? = null
     private val readerCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
@@ -550,22 +553,24 @@ class MainViewModel {
         return String.format(Locale.US, "%.1f MB", kb / 1024.0)
     }
 
-    fun openArchive(path: java.nio.file.Path) {        val zip = try {
-            java.util.zip.ZipFile(path.toFile())
-        } catch (e: Exception) {
+    fun openArchive(path: java.nio.file.Path) {
+        val handle = try {
+            if (path.fileName?.toString()?.endsWith(".7z", ignoreCase = true) == true) {
+                SevenZipArchiveHandle(path)
+            } else {
+                ZipArchiveHandle(path)
+            }
+        } catch (e: Throwable) {
             return
         }
-        val entries = zip.entries().asSequence()
-            .filter { !it.isDirectory }
-            .map { it.name }
-            .filter { name ->
-                name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp")
-            }
-            .filter { !it.startsWith("__MACOSX/") && !it.substringAfterLast('/').startsWith(".") }
-            .sortedWith(String.CASE_INSENSITIVE_ORDER)
-            .toList()
+        val entries = try {
+            handle.entries()
+        } catch (e: Throwable) {
+            handle.close()
+            return
+        }
         if (entries.isEmpty()) {
-            zip.close()
+            handle.close()
             return
         }
 
@@ -578,8 +583,8 @@ class MainViewModel {
         readerJob?.cancel()
         readerQueen?.close()
         readerQueen = null
-        zipArchive?.close()
-        zipArchive = zip
+        archiveHandle?.close()
+        archiveHandle = handle
         readerOriginImage = false
         archiveProgressKey = "archive_progress_" + Integer.toHexString(path.toString().hashCode())
         readerGeneration++
@@ -609,8 +614,6 @@ class MainViewModel {
         readerJob?.cancel()
         readerQueen?.close()
         readerQueen = null
-        zipArchive?.close()
-        zipArchive = null
         archiveProgressKey = null
         readerGeneration++
         val generation = readerGeneration
@@ -834,8 +837,6 @@ class MainViewModel {
         readerJob?.cancel()
         readerQueen?.close()
         readerQueen = null
-        zipArchive?.close()
-        zipArchive = null
         archiveProgressKey = null
         readerGeneration++
         readerCache.clear()
@@ -990,12 +991,8 @@ class MainViewModel {
         decodeSemaphore.withPermit {
             try {
                 if (page.archiveEntry != null) {
-                    val zip = zipArchive ?: return@withPermit DecodeResult(null, "归档已关闭")
-                    val entry = zip.getEntry(page.archiveEntry)
-                        ?: return@withPermit DecodeResult(null, "归档条目不存在")
-                    val bytes = synchronized(zip) {
-                        zip.getInputStream(entry).use { it.readBytes() }
-                    }
+                    val archive = archiveHandle ?: return@withPermit DecodeResult(null, "归档已关闭")
+                    val bytes = synchronized(archive) { archive.read(page.archiveEntry) }
                     return@withPermit DecodeResult(decodeSkiaBitmap(bytes), null)
                 }
                 var cacheHit = false

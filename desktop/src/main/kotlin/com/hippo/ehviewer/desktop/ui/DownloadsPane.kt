@@ -92,7 +92,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
             Spacer(Modifier.weight(1f))
             Button(onClick = {
                 chooseArchive()?.let { file -> viewModel.openArchive(file.toPath()) }
-            }) { Text("打开 ZIP") }
+            }) { Text("打开归档") }
             Spacer(Modifier.width(8.dp))
             Button(onClick = viewModel::loadDownloads) { Text("刷新") }
         }
@@ -353,8 +353,8 @@ private fun isCurrentOrigin(info: DownloadInfo, resolution: String?): Boolean = 
 private fun chooseArchive(): File? {
     val chooser = JFileChooser().apply {
         fileSelectionMode = JFileChooser.FILES_ONLY
-        dialogTitle = "打开 ZIP 归档"
-        fileFilter = FileNameExtensionFilter("ZIP archive (*.zip)", "zip")
+        dialogTitle = "打开归档（ZIP / 7z）"
+        fileFilter = FileNameExtensionFilter("ZIP / 7z archive (*.zip, *.7z)", "zip", "7z")
     }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
