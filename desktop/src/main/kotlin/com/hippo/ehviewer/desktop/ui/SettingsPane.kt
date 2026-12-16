@@ -30,8 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.client.EhEngine
+import com.hippo.ehviewer.client.EhFilter
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.dao.BlackList
+import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
@@ -58,12 +61,27 @@ fun SettingsPane(viewModel: MainViewModel) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var cookieInput by remember { mutableStateOf("") }
+    var filters by remember { mutableStateOf<List<Filter>>(emptyList()) }
+    var blacklist by remember { mutableStateOf<List<BlackList>>(emptyList()) }
+    var filterMode by remember { mutableStateOf(0) }
+    var filterText by remember { mutableStateOf("") }
+    var blackName by remember { mutableStateOf("") }
+    var filterRevision by remember { mutableStateOf(0) }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
 
     LaunchedEffect(Unit) {
         org.slf4j.LoggerFactory.getLogger("EhViewer.UI").info("settings opened")
+    }
+
+    LaunchedEffect(filterRevision) {
+        val loaded = withContext(Dispatchers.IO) {
+            val repos = platform.repositories
+            repos.filters().getAll() to repos.blackList().getAll()
+        }
+        filters = loaded.first
+        blacklist = loaded.second
     }
 
     Column(
@@ -154,6 +172,121 @@ fun SettingsPane(viewModel: MainViewModel) {
                     message = "阅读缓存已清空"
                 }
             }) { Text("清空阅读缓存") }
+        }
+
+        SettingsSection("过滤器与黑名单") {
+            val modeLabels = listOf("标题", "上传者", "标签", "标签命名空间")
+            Text("过滤器", style = MaterialTheme.typography.titleSmall)
+            for (filter in filters) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = filter.enable == true,
+                        onCheckedChange = { enabled ->
+                            filter.enable = enabled
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    platform.repositories.filters().upsert(filter)
+                                    EhFilter.getInstance().reload()
+                                }
+                                filterRevision++
+                            }
+                        },
+                    )
+                    Text(
+                        "${modeLabels.getOrElse(filter.mode) { "?" }}：${filter.text.orEmpty()}",
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                filter.id?.let { platform.repositories.filters().delete(it) }
+                                EhFilter.getInstance().reload()
+                            }
+                            filterRevision++
+                        }
+                    }) { Text("删除") }
+                }
+            }
+            if (filters.isEmpty()) {
+                Text("暂无过滤器", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((index, label) in modeLabels.withIndex()) {
+                    FilterChip(
+                        selected = filterMode == index,
+                        onClick = { filterMode = index },
+                        label = { Text(label) },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = filterText,
+                    onValueChange = { filterText = it },
+                    singleLine = true,
+                    label = { Text("过滤内容") },
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    val text = filterText.trim()
+                    if (text.isEmpty()) {
+                        message = "请输入过滤内容"
+                        return@Button
+                    }
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            EhFilter.getInstance().addFilter(Filter(filterMode, text))
+                        }
+                        filterText = ""
+                        filterRevision++
+                    }
+                }) { Text("添加过滤器") }
+            }
+
+            Text("黑名单上传者", style = MaterialTheme.typography.titleSmall)
+            for (item in blacklist) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.badgayname.orEmpty(), modifier = Modifier.weight(1f))
+                    Button(onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                item.id?.let { platform.repositories.blackList().remove(it) }
+                            }
+                            filterRevision++
+                        }
+                    }) { Text("删除") }
+                }
+            }
+            if (blacklist.isEmpty()) {
+                Text("暂无黑名单", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = blackName,
+                    onValueChange = { blackName = it },
+                    singleLine = true,
+                    label = { Text("上传者名") },
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = {
+                    val name = blackName.trim()
+                    if (name.isEmpty()) {
+                        message = "请输入上传者名"
+                        return@Button
+                    }
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            platform.repositories.blackList().add(BlackList(name).apply {
+                                add_time = System.currentTimeMillis().toString()
+                            })
+                        }
+                        blackName = ""
+                        filterRevision++
+                    }
+                }) { Text("添加黑名单") }
+            }
         }
 
         SettingsSection("账号") {

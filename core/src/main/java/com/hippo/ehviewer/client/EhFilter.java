@@ -49,6 +49,15 @@ public final class EhFilter {
     }
 
     private EhFilter() {
+        reload();
+    }
+
+    /** 重新从仓储加载过滤器，桌面设置页修改后调用。 */
+    public synchronized void reload() {
+        mTitleFilterList.clear();
+        mUploaderFilterList.clear();
+        mTagFilterList.clear();
+        mTagNamespaceFilterList.clear();
         List<Filter> list = CoreRepositories.get() == null ? new ArrayList<>() : CoreRepositories.get().filters().getAll();
         for (int i = 0, n = list.size(); i < n; i++) {
             Filter filter = list.get(i);

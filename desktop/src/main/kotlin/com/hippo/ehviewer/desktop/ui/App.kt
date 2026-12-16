@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -73,6 +75,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         onQueryChange = { query = it },
                         onSearch = { viewModel.search(query) },
                         onRefresh = viewModel::loadHome,
+                        onAdvanced = viewModel::openSearchDialog,
                     )
                     when (val route = viewModel.route) {
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
@@ -85,6 +88,8 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                 }
             }
             ArchiveDownloadDialog(viewModel)
+            FavoriteDialog(viewModel)
+            SearchDialog(viewModel)
         }
     }
 
@@ -155,6 +160,7 @@ private fun TopBar(
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
     onRefresh: () -> Unit,
+    onAdvanced: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().padding(12.dp),
@@ -169,6 +175,7 @@ private fun TopBar(
             modifier = Modifier.weight(1f),
         )
         Button(onClick = onSearch) { Text("搜索") }
+        Button(onClick = onAdvanced) { Text("高级") }
         Button(onClick = onRefresh) { Text("刷新") }
     }
 }
@@ -270,7 +277,7 @@ private fun GalleryCard(info: GalleryInfo, onClick: () -> Unit) {
 @Composable
 private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
     val state = viewModel.detailState
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = viewModel::backToList) { Text("返回") }
             Spacer(Modifier.width(12.dp))
@@ -296,9 +303,9 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { viewModel.toggleCloudFavorite(detail) },
+                        onClick = { viewModel.openFavoriteDialog(detail) },
                         enabled = detail.isFavorited || CoreSettings.isLogin(),
-                    ) { Text(if (detail.isFavorited) "取消收藏" else "收藏") }
+                    ) { Text(if (detail.isFavorited) "收藏夹" else "收藏") }
                     Button(onClick = { viewModel.toggleLocalFavorite(detail) }) {
                         Text(if (viewModel.detailLocalFavorite) "取消本地收藏" else "本地收藏")
                     }
@@ -311,6 +318,38 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                val comments = detail.comments?.comments?.toList().orEmpty()
+                Text("评论（${comments.size}）", style = MaterialTheme.typography.titleSmall)
+                if (comments.isEmpty()) {
+                    Text("暂无评论", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    for (comment in comments) {
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(
+                                "${comment.user.orEmpty()} · ${comment.score} 分",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            Text(comment.comment.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                var commentText by remember(detail.gid) { mutableStateOf("") }
+                LaunchedEffect(state.actionMessage) {
+                    if (state.actionMessage == "评论已发表") {
+                        commentText = ""
+                    }
+                }
+                OutlinedTextField(
+                    value = commentText,
+                    onValueChange = { commentText = it },
+                    label = { Text("写评论") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { viewModel.postComment(detail, commentText) },
+                    enabled = commentText.isNotBlank(),
+                ) { Text("发表评论") }
                 Spacer(Modifier.height(8.dp))
                 val tags = detail.tags
                 if (tags != null) {

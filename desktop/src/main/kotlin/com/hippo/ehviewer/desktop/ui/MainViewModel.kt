@@ -12,6 +12,7 @@ import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.ArchiverData
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
@@ -23,10 +24,12 @@ import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.core.util.SparseArray
+import com.hippo.ehviewer.core.search.AdvanceSearch
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.ArchiveHandle
@@ -90,6 +93,51 @@ data class DetailUiState(
     val actionMessage: String? = null,
     val revision: Int = 0,
 )
+
+data class FavoriteDialogState(
+    val detail: GalleryDetail,
+    val categories: List<String>,
+    val selectedSlot: Int,
+    val note: String,
+    val loading: Boolean,
+    val favorited: Boolean,
+)
+
+data class AdvancedSearchParams(
+    val keyword: String = "",
+    val uploaderMode: Boolean = false,
+    val categories: Set<Int> = emptySet(),
+    val minRating: Int = 0,
+    val pageFrom: Int? = null,
+    val pageTo: Int? = null,
+    val searchTitle: Boolean = true,
+    val searchTags: Boolean = true,
+    val searchDesc: Boolean = false,
+)
+
+internal fun searchAdvanceFlags(params: AdvancedSearchParams): Int {
+    var flags = 0
+    if (params.searchTitle) flags = flags or AdvanceSearch.SNAME
+    if (params.searchTags) flags = flags or AdvanceSearch.STAGS
+    if (params.searchDesc) flags = flags or AdvanceSearch.SDESC
+    return flags
+}
+
+internal fun buildAdvancedSearchUrl(params: AdvancedSearchParams): String {
+    val builder = ListUrlBuilder()
+    builder.mode = if (params.uploaderMode) ListUrlBuilder.MODE_UPLOADER else ListUrlBuilder.MODE_NORMAL
+    builder.keyword = params.keyword.trim()
+    builder.category = if (params.categories.isEmpty()) {
+        EhUtils.NONE
+    } else {
+        params.categories.fold(0) { acc, value -> acc or value }
+    }
+    builder.advanceSearch = searchAdvanceFlags(params)
+    builder.minRating = if (params.minRating > 0) params.minRating else -1
+    builder.pageFrom = params.pageFrom ?: -1
+    builder.pageTo = params.pageTo ?: -1
+    return builder.build()
+}
 
 data class DownloadsUiState(
     val loading: Boolean = false,
@@ -183,6 +231,18 @@ class MainViewModel {
     var detailLocalFavorite by mutableStateOf(false)
         private set
 
+    var favoriteDialog by mutableStateOf<FavoriteDialogState?>(null)
+        private set
+
+    var searchDialogOpen by mutableStateOf(false)
+        private set
+
+    var quickSearches by mutableStateOf<List<QuickSearch>>(emptyList())
+        private set
+
+    var quickSearchMessage by mutableStateOf<String?>(null)
+        private set
+
     var downloadLabels by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -247,6 +307,7 @@ class MainViewModel {
         }
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
             "settings" -> route = Route.Settings
+            "search" -> openSearchDialog()
             "favorites" -> loadFavorites()
             "local-favorites" -> loadLocalFavorites()
             "history" -> loadHistory()
@@ -314,6 +375,72 @@ class MainViewModel {
         val builder = ListUrlBuilder().apply { setKeyword(text) }
         route = Route.List
         loadList("搜索：$text", builder.build(), append = false)
+    }
+
+    fun openSearchDialog() {
+        searchDialogOpen = true
+        quickSearchMessage = null
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.quickSearch().getAll()
+            }
+            withContext(Dispatchers.Swing) { quickSearches = list }
+        }
+    }
+
+    fun closeSearchDialog() {
+        searchDialogOpen = false
+    }
+
+    private fun advanceFlags(params: AdvancedSearchParams): Int = searchAdvanceFlags(params)
+
+    fun advancedSearch(params: AdvancedSearchParams) {
+        val title = params.keyword.trim().takeIf { it.isNotEmpty() }?.let { "搜索：$it" } ?: "高级搜索"
+        route = Route.List
+        loadList(title, buildAdvancedSearchUrl(params), append = false)
+        searchDialogOpen = false
+    }
+
+    fun saveQuickSearch(name: String, params: AdvancedSearchParams) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            quickSearchMessage = "请输入快捷搜索名称"
+            return
+        }
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                val repos = DesktopBootstrap.get().repositories
+                val item = QuickSearch().apply {
+                    this.name = clean
+                    mode = if (params.uploaderMode) ListUrlBuilder.MODE_UPLOADER else ListUrlBuilder.MODE_NORMAL
+                    category = if (params.categories.isEmpty()) {
+                        EhUtils.NONE
+                    } else {
+                        params.categories.fold(0) { acc, value -> acc or value }
+                    }
+                    keyword = params.keyword.trim()
+                    advanceSearch = advanceFlags(params)
+                    minRating = if (params.minRating > 0) params.minRating else -1
+                    pageFrom = params.pageFrom ?: -1
+                    pageTo = params.pageTo ?: -1
+                    time = System.currentTimeMillis()
+                }
+                repos.quickSearch().upsert(item)
+                repos.quickSearch().getAll()
+            }
+            withContext(Dispatchers.Swing) {
+                quickSearches = list
+                quickSearchMessage = "已保存快捷搜索：$clean"
+            }
+        }
+    }
+
+    fun applyQuickSearch(q: QuickSearch) {
+        val builder = ListUrlBuilder().apply { set(q) }
+        route = Route.List
+        val title = q.name?.takeIf { it.isNotBlank() } ?: "快捷搜索"
+        loadList(title, builder.build(), append = false)
+        searchDialogOpen = false
     }
 
     fun loadMore() {
@@ -409,12 +536,64 @@ class MainViewModel {
     }
 
     fun toggleCloudFavorite(detail: GalleryDetail) {
+        openFavoriteDialog(detail)
+    }
+
+    fun openFavoriteDialog(detail: GalleryDetail) {
         if (!CoreSettings.isLogin()) {
             detailState = detailState?.copy(actionMessage = "请先在设置中登录")
             return
         }
-        val removing = detail.isFavorited
-        detailState = detailState?.copy(actionMessage = if (removing) "正在取消收藏…" else "正在收藏…")
+        val fallback = List(10) { "收藏夹 ${it + 1}" }
+        favoriteDialog = FavoriteDialogState(
+            detail = detail,
+            categories = fallback,
+            selectedSlot = detail.favoriteSlot.takeIf { it in 0..9 } ?: 0,
+            note = "",
+            loading = true,
+            favorited = detail.isFavorited,
+        )
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.getFavorites(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getFavoritesUrl(),
+                        false,
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                val state = favoriteDialog ?: return@withContext
+                val cats = result.getOrNull()?.catArray
+                    ?.mapIndexed { index, name -> name.takeIf { it.isNotBlank() } ?: fallback[index] }
+                    ?: fallback
+                val slot = if (state.detail.favoriteSlot in 0..9) {
+                    state.detail.favoriteSlot
+                } else {
+                    cats.indexOf(state.detail.favoriteName).takeIf { it >= 0 } ?: 0
+                }
+                favoriteDialog = state.copy(categories = cats, selectedSlot = slot, loading = false)
+            }
+        }
+    }
+
+    fun updateFavoriteSlot(slot: Int) {
+        favoriteDialog = favoriteDialog?.copy(selectedSlot = slot)
+    }
+
+    fun updateFavoriteNote(note: String) {
+        favoriteDialog = favoriteDialog?.copy(note = note.take(250))
+    }
+
+    fun closeFavoriteDialog() {
+        favoriteDialog = null
+    }
+
+    fun saveFavorite() {
+        val dialog = favoriteDialog ?: return
+        val detail = dialog.detail
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -423,8 +602,8 @@ class MainViewModel {
                         DesktopBootstrap.get().http().client(),
                         detail.gid,
                         detail.token,
-                        if (removing) -1 else 0,
-                        null,
+                        dialog.selectedSlot,
+                        dialog.note,
                     )
                     EhEngine.getGalleryDetail(
                         null,
@@ -439,12 +618,97 @@ class MainViewModel {
                         detailState = detailState?.copy(
                             detail = fresh,
                             revision = (detailState?.revision ?: 0) + 1,
-                            actionMessage = if (removing) "已取消收藏" else "已收藏",
+                            actionMessage = "收藏已保存",
                         )
+                        favoriteDialog = null
                     },
                     onFailure = { error ->
                         detailState = detailState?.copy(
                             actionMessage = "收藏失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun removeFavorite() {
+        val dialog = favoriteDialog ?: return
+        val detail = dialog.detail
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.addFavorites(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        detail.gid,
+                        detail.token,
+                        -1,
+                        "",
+                    )
+                    EhEngine.getGalleryDetail(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token),
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { fresh ->
+                        detailState = detailState?.copy(
+                            detail = fresh,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = "已取消收藏",
+                        )
+                        favoriteDialog = null
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "取消收藏失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun postComment(detail: GalleryDetail, text: String) {
+        val comment = text.trim()
+        if (comment.isEmpty()) {
+            detailState = detailState?.copy(actionMessage = "评论不能为空")
+            return
+        }
+        if (!CoreSettings.isLogin()) {
+            detailState = detailState?.copy(actionMessage = "请先登录后发表评论")
+            return
+        }
+        detailState = detailState?.copy(actionMessage = "正在发表评论…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.commentGallery(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token),
+                        comment,
+                        null,
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { comments ->
+                        detail.comments = comments
+                        detailState = detailState?.copy(
+                            detail = detail,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = "评论已发表",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "发表评论失败：${error.message ?: error.javaClass.simpleName}",
                         )
                     },
                 )
