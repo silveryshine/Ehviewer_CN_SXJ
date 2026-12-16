@@ -4,6 +4,7 @@ import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.dao.DownloadLabel;
 
 import java.util.List;
+import java.util.Map;
 
 public interface DownloadRepository {
 
@@ -22,6 +23,8 @@ public interface DownloadRepository {
     void deleteLabel(String label);
 
     String getDirname(long gid);
+
+    Map<Long, String> getDirnames();
 
     void putDirname(long gid, String dirname);
 }

@@ -28,4 +28,9 @@ public final class CoreRepositories {
         Repositories repos = repositories;
         return repos != null && repos.localFavorites().contains(gid);
     }
+
+    public static LibraryRepository library() {
+        Repositories repos = repositories;
+        return repos == null ? null : repos.library();
+    }
 }

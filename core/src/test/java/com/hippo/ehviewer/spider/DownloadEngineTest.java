@@ -11,6 +11,7 @@ import com.hippo.ehviewer.core.repo.DownloadRepository;
 import com.hippo.ehviewer.core.repo.FavoriteRepository;
 import com.hippo.ehviewer.core.repo.FilterRepository;
 import com.hippo.ehviewer.core.repo.HistoryRepository;
+import com.hippo.ehviewer.core.repo.LibraryRepository;
 import com.hippo.ehviewer.core.repo.QuickSearchRepository;
 import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.core.repo.TagCacheRepository;
@@ -155,6 +156,11 @@ public class DownloadEngineTest {
         public TagCacheRepository tagCache() {
             return null;
         }
+
+        @Override
+        public LibraryRepository library() {
+            return null;
+        }
     }
 
     private static class FakeDownloadRepository implements DownloadRepository {
@@ -197,6 +203,11 @@ public class DownloadEngineTest {
         @Override
         public String getDirname(long gid) {
             return dirnames.get(gid);
+        }
+
+        @Override
+        public Map<Long, String> getDirnames() {
+            return new LinkedHashMap<>(dirnames);
         }
 
         @Override

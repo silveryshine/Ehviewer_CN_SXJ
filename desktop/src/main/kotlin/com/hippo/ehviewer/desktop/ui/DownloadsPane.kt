@@ -81,15 +81,16 @@ fun DownloadsPane(viewModel: MainViewModel) {
             )
     }
     val active = filtered.filter { it.state != DownloadInfo.STATE_FINISH }
-    val finished = filtered.filter { it.state == DownloadInfo.STATE_FINISH }
 
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("下载记录 · ${filtered.size}/${state.items.size}", style = MaterialTheme.typography.titleMedium)
+            Text("下载任务 · ${active.size}", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
+            Button(onClick = viewModel::loadLibrary) { Text("本地库") }
+            Spacer(Modifier.width(8.dp))
             Button(onClick = {
                 chooseArchive()?.let { file -> viewModel.openArchive(file.toPath()) }
             }) { Text("打开归档") }
@@ -121,7 +122,6 @@ fun DownloadsPane(viewModel: MainViewModel) {
         ) {
             Button(onClick = viewModel::pauseAllDownloads) { Text("全部暂停") }
             Button(onClick = viewModel::resumeAllDownloads) { Text("全部继续") }
-            Button(onClick = { showClearConfirm = true }) { Text("清除已完成记录") }
         }
 
         Text(
@@ -141,36 +141,23 @@ fun DownloadsPane(viewModel: MainViewModel) {
             }
 
             state.items.isEmpty() -> CenterBox {
-                Text("没有下载记录。可在详情页点“下载”，或在设置中导入 eh.export.db。")
+                Text("没有进行中的下载任务。已完成的画廊在“本地库”。")
             }
 
-            filtered.isEmpty() -> CenterBox {
-                Text("没有匹配的记录")
+            active.isEmpty() -> CenterBox {
+                Text("没有进行中的下载任务。已完成的画廊在“本地库”。")
             }
 
             else -> LazyColumn(
                 Modifier.fillMaxSize().padding(horizontal = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (active.isNotEmpty()) {
-                    item { SectionHeader("下载中 · ${active.size}") }
-                    items(active, key = { it.gid }) { info ->
-                        DownloadRow(
-                            info,
-                            viewModel,
-                            viewModel.downloadResolutions[info.gid],
-                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
-                    }
-                }
-                if (finished.isNotEmpty()) {
-                    item { SectionHeader("已下载 · ${finished.size}") }
-                    items(finished, key = { it.gid }) { info ->
-                        DownloadRow(
-                            info,
-                            viewModel,
-                            viewModel.downloadResolutions[info.gid],
-                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
-                    }
+                items(active, key = { it.gid }) { info ->
+                    DownloadRow(
+                        info,
+                        viewModel,
+                        viewModel.downloadResolutions[info.gid],
+                    ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
                 }
             }
         }
@@ -218,7 +205,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun FilterDropdown(
+fun FilterDropdown(
     label: String,
     options: List<String>,
     selected: String,
@@ -376,6 +363,6 @@ private fun formatTime(time: Long): String =
     Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(TIME_FORMAT)
 
 @Composable
-private fun CenterBox(content: @Composable () -> Unit) {
+fun CenterBox(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }

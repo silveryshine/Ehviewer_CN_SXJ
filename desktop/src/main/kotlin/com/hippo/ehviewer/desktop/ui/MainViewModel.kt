@@ -25,6 +25,7 @@ import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
+import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.ArchiveHandle
@@ -60,6 +61,7 @@ sealed interface Route {
     data object Favorites : Route
     data object History : Route
     data object Downloads : Route
+    data object Library : Route
     data object Settings : Route
     data class Detail(val info: GalleryInfo) : Route
     data class Reader(val info: GalleryInfo, val backRoute: Route) : Route
@@ -84,6 +86,13 @@ data class DownloadsUiState(
     val loading: Boolean = false,
     val items: List<DownloadInfo> = emptyList(),
     val error: String? = null,
+)
+
+data class LibraryUiState(
+    val loading: Boolean = false,
+    val items: List<LibraryItem> = emptyList(),
+    val error: String? = null,
+    val message: String? = null,
 )
 
 data class ReaderPage(val index: Int, val file: StorageRef?, val archiveEntry: String? = null)
@@ -156,6 +165,9 @@ class MainViewModel {
     var downloadsState by mutableStateOf(DownloadsUiState())
         private set
 
+    var libraryState by mutableStateOf(LibraryUiState())
+        private set
+
     var detailDownload by mutableStateOf<DownloadInfo?>(null)
         private set
 
@@ -206,6 +218,7 @@ class MainViewModel {
             "local-favorites" -> loadLocalFavorites()
             "history" -> loadHistory()
             "downloads" -> loadDownloads()
+            "library" -> loadLibrary()
             "reader" -> scope.launch {
                 val wanted = System.getenv("EHV_READER_GID")?.toLongOrNull()
                 val item = withContext(Dispatchers.IO) {
@@ -604,6 +617,25 @@ class MainViewModel {
             loading = true,
             archive = true,
         )
+        val sourceType = if (path.fileName?.toString()?.endsWith(".7z", ignoreCase = true) == true) {
+            LibraryItem.SOURCE_SEVEN_ZIP
+        } else {
+            LibraryItem.SOURCE_ZIP
+        }
+        val libraryItem = LibraryItem(info.gid).apply {
+            this.title = info.title
+            this.pages = entries.size
+            total = entries.size
+            this.sourceType = sourceType
+            sourcePath = path.toAbsolutePath().toString()
+            archiveUri = path.toUri().toString()
+            addedTime = System.currentTimeMillis()
+            lastReadTime = System.currentTimeMillis()
+            lastPage = saved
+        }
+        scope.launch(Dispatchers.IO) {
+            DesktopBootstrap.get().repositories.library().upsert(libraryItem)
+        }
         logger.info("archive opened: path={}, pages={}, index={}", path, pages.size, saved)
         loadReaderPage(saved)
     }
@@ -730,6 +762,10 @@ class MainViewModel {
         DesktopBootstrap.get().settings().putInt(key, index)
         if (state.index != index) {
             readerState = state.copy(index = index)
+        }
+        scope.launch(Dispatchers.IO) {
+            DesktopBootstrap.get().repositories.library()
+                .updateProgress(state.info.gid, index, System.currentTimeMillis())
         }
         if (archiveProgressKey != null) {
             return
@@ -1080,8 +1116,134 @@ class MainViewModel {
         }
     }
 
-    fun loadDownloads() {
-        route = Route.Downloads
+    fun loadLibrary() {
+        route = Route.Library
+        libraryState = libraryState.copy(loading = true, error = null)
+        scope.launch {
+            val repos = DesktopBootstrap.get().repositories
+            val items = withContext(Dispatchers.IO) {
+                syncFinishedDownloadsToLibrary(repos)
+                repos.library().getAll()
+            }
+            withContext(Dispatchers.Swing) {
+                libraryState = libraryState.copy(loading = false, items = items, error = null)
+            }
+        }
+    }
+
+    private fun syncFinishedDownloadsToLibrary(repos: com.hippo.ehviewer.core.repo.Repositories) {
+        val dirnames = repos.downloads().getDirnames()
+        val settings = DesktopBootstrap.get().settings()
+        for (info in repos.downloads().getAll()) {
+            if (info.state != DownloadInfo.STATE_FINISH) {
+                continue
+            }
+            val existing = repos.library().get(info.gid)
+            if (existing != null) {
+                if (existing.sourcePath == null) {
+                    existing.sourcePath = dirnames[info.gid]
+                    existing.downloadDirname = existing.sourcePath
+                    repos.library().upsert(existing)
+                }
+                continue
+            }
+            val item = LibraryItem(info.gid).apply {
+                token = info.token
+                title = info.title
+                titleJpn = info.titleJpn
+                thumb = info.thumb
+                category = info.category
+                posted = info.posted
+                uploader = info.uploader
+                rating = info.rating
+                simpleLanguage = info.simpleLanguage
+                pages = info.pages
+                total = info.pages
+                sourceType = LibraryItem.SOURCE_DOWNLOAD
+                sourcePath = dirnames[info.gid]
+                downloadDirname = sourcePath
+                label = info.label
+                addedTime = info.time
+                lastPage = settings.getInt(progressKey(info.gid), 0)
+                imageMode = info.imageMode
+            }
+            repos.library().upsert(item)
+        }
+    }
+
+    fun openLibraryItem(item: LibraryItem) {
+        if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
+            openReader(item)
+        } else {
+            val path = item.sourcePath?.let { java.nio.file.Paths.get(it) }
+            if (path != null && java.nio.file.Files.exists(path)) {
+                openArchive(path)
+            } else {
+                libraryState = libraryState.copy(error = "归档文件不存在：${item.sourcePath}")
+            }
+        }
+    }
+
+    fun removeLibraryItem(item: LibraryItem) {
+        removeLibraryItems(listOf(item))
+    }
+
+    fun removeLibraryItems(items: List<LibraryItem>) {
+        if (items.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val library = DesktopBootstrap.get().repositories.library()
+                val engine = engine()
+                items.forEach {
+                    library.delete(it.gid)
+                    engine.delete(it.gid)
+                }
+            }
+            libraryState = libraryState.copy(message = "已移出库：${items.size} 项（文件保留）")
+            loadLibrary()
+        }
+    }
+
+    fun redownloadLibraryItem(item: LibraryItem, origin: Boolean) {
+        redownloadLibraryItems(listOf(item), origin)
+    }
+
+    fun redownloadLibraryItems(items: List<LibraryItem>, origin: Boolean) {
+        val candidates = items.filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
+        if (candidates.isEmpty()) {
+            libraryState = libraryState.copy(message = "归档条目不能重下")
+            return
+        }
+        val skipped = items.size - candidates.size
+        scope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val engine = engine()
+                var count = 0
+                for (item in candidates) {
+                    val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
+                    dir?.children()?.forEach { child ->
+                        if (!child.isDirectory()) {
+                            child.delete()
+                        }
+                    }
+                    engine.delete(item.gid)
+                    engine.enqueue(item, item.label ?: "default", origin)
+                    item.lastPage = 0
+                    platform.repositories.library().upsert(item)
+                    count++
+                }
+                count
+            }
+            libraryState = libraryState.copy(
+                message = "已加入下载队列：$queued 项" +
+                    if (skipped > 0) "，跳过 $skipped 个归档" else "",
+            )
+            refreshDownloads()
+        }
+    }
+
+    fun loadDownloads() {        route = Route.Downloads
         downloadsState = downloadsState.copy(loading = true, error = null)
         scope.launch {
             val items = withContext(Dispatchers.IO) {

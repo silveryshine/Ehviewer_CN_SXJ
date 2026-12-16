@@ -62,6 +62,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                     onFavorites = viewModel::loadFavorites,
                     onHistory = viewModel::loadHistory,
                     onDownloads = viewModel::loadDownloads,
+                    onLibrary = viewModel::loadLibrary,
                     onSettings = { viewModel.showPlaceholder(Route.Settings) },
                 )
                 Column(Modifier.weight(1f).fillMaxHeight()) {
@@ -74,6 +75,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                     when (val route = viewModel.route) {
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
                         Route.Downloads -> DownloadsPane(viewModel)
+                        Route.Library -> LibraryPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
                         is Route.Reader -> ReaderPane(viewModel)
@@ -97,6 +99,7 @@ private fun Sidebar(
     onFavorites: () -> Unit,
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
+    onLibrary: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Column(
@@ -116,6 +119,7 @@ private fun Sidebar(
         SidebarItem("收藏", route == Route.Favorites, onFavorites)
         SidebarItem("历史", route == Route.History, onHistory)
         SidebarItem("下载", route == Route.Downloads, onDownloads)
+        SidebarItem("本地库", route == Route.Library, onLibrary)
         SidebarItem("设置", route == Route.Settings, onSettings)
         Spacer(Modifier.weight(1f))
         Text(
@@ -334,9 +338,4 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
             }
         }
     }
-}
-
-@Composable
-private fun CenterBox(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }

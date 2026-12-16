@@ -75,6 +75,7 @@ public final class SpikeCli {
         int downloadIndex = 0;
         long archiveGid = 0L;
         String archiveToken = null;
+        boolean dumpLibrary = false;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -128,6 +129,9 @@ public final class SpikeCli {
                     break;
                 case "--archive-token":
                     archiveToken = args[++i];
+                    break;
+                case "--dump-library":
+                    dumpLibrary = true;
                     break;
                 case "--help":
                     printHelp();
@@ -186,6 +190,19 @@ public final class SpikeCli {
 
         if (saveCookieOnly) {
             System.out.println("COOKIE SAVED");
+            System.exit(0);
+        }
+
+        if (dumpLibrary) {
+            for (com.hippo.ehviewer.dao.LibraryItem item
+                    : platform.repositories().library().getAll()) {
+                System.out.println("[library] gid=" + item.gid
+                        + " title=" + item.title
+                        + " source=" + item.sourceType
+                        + " pages=" + item.pages
+                        + " lastPage=" + item.lastPage
+                        + " path=" + item.sourcePath);
+            }
             System.exit(0);
         }
 

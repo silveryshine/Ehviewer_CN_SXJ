@@ -7,6 +7,7 @@ import com.hippo.ehviewer.core.repo.DownloadRepository
 import com.hippo.ehviewer.core.repo.FavoriteRepository
 import com.hippo.ehviewer.core.repo.FilterRepository
 import com.hippo.ehviewer.core.repo.HistoryRepository
+import com.hippo.ehviewer.core.repo.LibraryRepository
 import com.hippo.ehviewer.core.repo.QuickSearchRepository
 import com.hippo.ehviewer.core.repo.Repositories
 import com.hippo.ehviewer.core.repo.TagCacheRepository
@@ -17,6 +18,7 @@ import com.hippo.ehviewer.dao.DownloadLabel
 import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
+import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
 import com.hippo.ehviewer.dao.QuickSearch
 import java.io.Closeable
@@ -52,6 +54,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS local_favorites (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS bookmarks (gid INTEGER, page INTEGER, time INTEGER, data TEXT NOT NULL, PRIMARY KEY (gid, page))")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS gallery_tags (gid INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS library (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
         }
     }
 
@@ -63,6 +66,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
     override fun quickSearch(): QuickSearchRepository = QuickSearchRepo()
     override fun bookmarks(): BookmarkRepository = BookmarkRepo()
     override fun tagCache(): TagCacheRepository = TagCacheRepo()
+    override fun library(): LibraryRepository = LibraryRepo()
 
     override fun close() {
         synchronized(lock) { connection.close() }
@@ -166,6 +170,18 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                 ps.setLong(1, gid)
                 ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
             }
+        }
+
+        override fun getDirnames(): Map<Long, String> = synchronized(lock) {
+            val result = HashMap<Long, String>()
+            connection.createStatement().use { statement ->
+                statement.executeQuery("SELECT gid, dirname FROM download_dirname").use { rs ->
+                    while (rs.next()) {
+                        result[rs.getLong(1)] = rs.getString(2)
+                    }
+                }
+            }
+            result
         }
 
         override fun putDirname(gid: Long, dirname: String) {
@@ -293,6 +309,9 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
     }
 
     private inner class TagCacheRepo : TagCacheRepository {
+        override fun getAll(): List<GalleryTags> =
+            queryAll("SELECT data FROM gallery_tags", GalleryTags::class.java)
+
         override fun get(gid: Long): GalleryTags? =
             queryOne("SELECT data FROM gallery_tags WHERE gid = ?", gid, GalleryTags::class.java)
 
@@ -305,5 +324,33 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         }
 
         override fun delete(gid: Long) = execute("DELETE FROM gallery_tags WHERE gid = ?", gid)
+    }
+
+    private inner class LibraryRepo : LibraryRepository {
+        override fun getAll(): List<LibraryItem> =
+            queryAll("SELECT data FROM library", LibraryItem::class.java)
+                .sortedByDescending { it.lastReadTime }
+
+        override fun get(gid: Long): LibraryItem? =
+            queryOne("SELECT data FROM library WHERE gid = ?", gid, LibraryItem::class.java)
+
+        override fun upsert(item: LibraryItem) {
+            execute(
+                "INSERT INTO library(gid, time, data) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data",
+                item.gid, item.addedTime, JSON.toJSONString(item)
+            )
+        }
+
+        override fun delete(gid: Long) = execute("DELETE FROM library WHERE gid = ?", gid)
+
+        override fun clear() = execute("DELETE FROM library")
+
+        override fun updateProgress(gid: Long, page: Int, time: Long) {
+            val item = get(gid) ?: return
+            item.lastPage = page
+            item.lastReadTime = time
+            upsert(item)
+        }
     }
 }

@@ -1,6 +1,6 @@
 # EhViewer Windows 桌面版技术方案（方案 B）
 
-- 状态：v5.3（ZIP/7z 归档阅读；7z 使用纯 Java Commons Compress）
+- 状态：v6.1（本地库重下/批量选择/批量移出库）
 - 日期：2026-12-14
 - 适用仓库：`Ehviewer_CN_SXJ`
 - 选定路线：**复用 JVM 业务内核 + Compose Desktop 重写桌面 UI**（方案 B）
@@ -384,7 +384,10 @@ JCEF、种子、多语言、Linux 均不在首期（见 10.2）。
 - [x] ZIP 归档阅读（不解压，随机读取条目）。
 - [x] E-Hentai 归档下载（原档/重采样；解压为普通目录，标签 Archiver）。
 - [x] ZIP/7z 归档阅读（纯 Java，无需原生库）。
-- [ ] 归档下载暂停/续传、加密归档。
+- [x] 下载页/本地库分离，独立 `LibraryItem` 仓储。
+- [x] Android `eh.export.db` 导出（schema v8）。
+- [x] 本地库重下、批量重下/批量移出库。
+- [ ] 库标签/批量删除文件、归档下载暂停/续传。
 - [ ] 在线阅读（SpiderQueen 取页）。
 - [ ] 进度写回 `.ehviewer` 与 Android 互通。
 - [ ] 性能基准：300 页画廊、4K 屏、内存上限 1.5GB。

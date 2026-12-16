@@ -17,4 +17,6 @@ public interface Repositories {
     BookmarkRepository bookmarks();
 
     TagCacheRepository tagCache();
+
+    LibraryRepository library();
 }

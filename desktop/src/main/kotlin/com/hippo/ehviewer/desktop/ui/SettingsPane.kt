@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
+import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -161,6 +162,30 @@ fun SettingsPane(viewModel: MainViewModel) {
             }
         }
 
+        SettingsSection("Android 数据导出") {
+            Text(
+                "导出为 Android 可导入的 eh.export.db（表结构、user_version=8 对齐）。" +
+                    "本地库会写入 DOWNLOADS，归档条目写 ARCHIVE_URI。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = {
+                chooseExportDatabase()?.let { file ->
+                    scope.launch {
+                        message = "正在导出 ${file.name} ..."
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                AndroidDbExporter(platform.repositories, file.toPath()).export()
+                            }
+                        }
+                        message = result.fold(
+                            onSuccess = { "导出完成：$it 条记录\n${file.absolutePath}" },
+                            onFailure = { "导出失败：${it.message}" },
+                        )
+                    }
+                }
+            }) { Text("导出 eh.export.db") }
+        }
+
         SettingsSection("Android 数据导入") {
             Text(
                 "选择 Android 端「设置 → 高级 → 导出数据」生成的 eh.export.db。",
@@ -235,4 +260,22 @@ private fun chooseDatabase(): File? {
         fileFilter = FileNameExtensionFilter("Android export database (*.db)", "db")
     }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
+}
+
+private fun chooseExportDatabase(): File? {
+    val chooser = JFileChooser().apply {
+        fileSelectionMode = JFileChooser.FILES_ONLY
+        dialogTitle = "导出 Android 数据库"
+        selectedFile = File("eh.export.db")
+        fileFilter = FileNameExtensionFilter("Android export database (*.db)", "db")
+    }
+    if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) {
+        return null
+    }
+    val selected = chooser.selectedFile
+    return if (selected.name.endsWith(".db", ignoreCase = true)) {
+        selected
+    } else {
+        File(selected.parentFile, selected.name + ".db")
+    }
 }
