@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.client.data.GalleryInfo
+import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 
 @Composable
@@ -285,10 +287,31 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
             state.error != null -> Text("加载失败：${state.error}")
             state.detail != null -> {
                 val detail = state.detail
-                Text("${detail.pages} 页 · ${detail.uploader ?: "unknown"} · 评分 ${detail.rating}")
+                Text("${detail.pages} 页 · ${detail.uploader ?: "unknown"} · 评分 ${detail.rating}（${detail.ratingCount}）")
                 Spacer(Modifier.height(8.dp))
                 Text("收藏数 ${detail.favoriteCount} · 评论 ${detail.comments?.comments?.size ?: 0}")
-                Spacer(Modifier.height(12.dp))
+                state.actionMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.toggleCloudFavorite(detail) },
+                        enabled = detail.isFavorited || CoreSettings.isLogin(),
+                    ) { Text(if (detail.isFavorited) "取消收藏" else "收藏") }
+                    Button(onClick = { viewModel.toggleLocalFavorite(detail) }) {
+                        Text(if (viewModel.detailLocalFavorite) "取消本地收藏" else "本地收藏")
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("评分", style = MaterialTheme.typography.bodySmall)
+                    for (stars in 1..5) {
+                        TextButton(onClick = { viewModel.rateGallery(detail, stars) }) {
+                            Text("${stars}★")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 val tags = detail.tags
                 if (tags != null) {
                     tags.forEach { group ->

@@ -26,6 +26,7 @@ import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LibraryItem
+import com.hippo.ehviewer.dao.LocalFavoriteInfo
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.ArchiveHandle
@@ -86,6 +87,8 @@ data class DetailUiState(
     val loading: Boolean = false,
     val detail: GalleryDetail? = null,
     val error: String? = null,
+    val actionMessage: String? = null,
+    val revision: Int = 0,
 )
 
 data class DownloadsUiState(
@@ -175,6 +178,9 @@ class MainViewModel {
         private set
 
     var detailDownload by mutableStateOf<DownloadInfo?>(null)
+        private set
+
+    var detailLocalFavorite by mutableStateOf(false)
         private set
 
     var downloadLabels by mutableStateOf<List<String>>(emptyList())
@@ -360,13 +366,16 @@ class MainViewModel {
         detailState = DetailUiState(loading = true)
         currentDetailGid = info.gid
         detailDownload = null
+        detailLocalFavorite = false
         scope.launch {
-            val download = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().get(info.gid)
+            val result = withContext(Dispatchers.IO) {
+                val repos = DesktopBootstrap.get().repositories
+                repos.downloads().get(info.gid) to repos.localFavorites().contains(info.gid)
             }
             withContext(Dispatchers.Swing) {
                 if (currentDetailGid == info.gid) {
-                    detailDownload = download
+                    detailDownload = result.first
+                    detailLocalFavorite = result.second
                 }
             }
         }
@@ -395,7 +404,140 @@ class MainViewModel {
         detailState = null
         currentDetailGid = null
         detailDownload = null
+        detailLocalFavorite = false
         route = detailBackRoute
+    }
+
+    fun toggleCloudFavorite(detail: GalleryDetail) {
+        if (!CoreSettings.isLogin()) {
+            detailState = detailState?.copy(actionMessage = "请先在设置中登录")
+            return
+        }
+        val removing = detail.isFavorited
+        detailState = detailState?.copy(actionMessage = if (removing) "正在取消收藏…" else "正在收藏…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.addFavorites(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        detail.gid,
+                        detail.token,
+                        if (removing) -1 else 0,
+                        null,
+                    )
+                    EhEngine.getGalleryDetail(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token),
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { fresh ->
+                        detailState = detailState?.copy(
+                            detail = fresh,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = if (removing) "已取消收藏" else "已收藏",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "收藏失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun toggleLocalFavorite(detail: GalleryDetail) {
+        val adding = !detailLocalFavorite
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val favorites = DesktopBootstrap.get().repositories.localFavorites()
+                    if (adding) {
+                        favorites.add(LocalFavoriteInfo(detail.gid).apply {
+                            token = detail.token
+                            title = detail.title
+                            titleJpn = detail.titleJpn
+                            thumb = detail.thumb
+                            category = detail.category
+                            posted = detail.posted
+                            uploader = detail.uploader
+                            rating = detail.rating
+                            simpleLanguage = detail.simpleLanguage
+                            pages = detail.pages
+                            time = System.currentTimeMillis()
+                        })
+                    } else {
+                        favorites.remove(detail.gid)
+                    }
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = {
+                        detailLocalFavorite = adding
+                        detailState = detailState?.copy(
+                            actionMessage = if (adding) "已加入本地收藏" else "已取消本地收藏",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "本地收藏失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun rateGallery(detail: GalleryDetail, stars: Int) {
+        if (!CoreSettings.isLogin()) {
+            detailState = detailState?.copy(actionMessage = "请先登录后评分")
+            return
+        }
+        if (detail.apiUid < 0 || detail.apiKey.isNullOrEmpty()) {
+            detailState = detailState?.copy(actionMessage = "缺少评分密钥，请重新打开详情")
+            return
+        }
+        detailState = detailState?.copy(actionMessage = "提交评分 $stars 星…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.rateGallery(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        detail.apiUid,
+                        detail.apiKey,
+                        detail.gid,
+                        detail.token,
+                        stars.toFloat(),
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { rated ->
+                        detail.rating = rated.rating
+                        detail.ratingCount = rated.ratingCount
+                        detailState = detailState?.copy(
+                            detail = detail,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = "评分成功：${rated.rating}（${rated.ratingCount} 人）",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "评分失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
     }
 
     fun openArchiveDialog(detail: GalleryDetail) {

@@ -15,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,7 +27,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.hippo.ehviewer.client.EhEngine
+import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
@@ -36,6 +40,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
+import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -48,10 +54,13 @@ fun SettingsPane(viewModel: MainViewModel) {
     var message by remember { mutableStateOf<String?>(null) }
     var fileWins by remember { mutableStateOf(false) }
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
+    var loggedIn by remember { mutableStateOf(CoreSettings.isLogin()) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var cookieInput by remember { mutableStateOf("") }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
-    val loggedIn = platform.cookieCount("e-hentai.org") > 0
 
     LaunchedEffect(Unit) {
         org.slf4j.LoggerFactory.getLogger("EhViewer.UI").info("settings opened")
@@ -149,10 +158,115 @@ fun SettingsPane(viewModel: MainViewModel) {
 
         SettingsSection("账号") {
             Text(if (loggedIn) "登录状态：已登录（Cookie 已保存）" else "登录状态：未登录")
+            Text("表单登录", style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                singleLine = true,
+                label = { Text("用户名") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                singleLine = true,
+                label = { Text("密码") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(onClick = {
+                if (username.isEmpty() || password.isEmpty()) {
+                    message = "请输入用户名和密码"
+                    return@Button
+                }
+                scope.launch {
+                    message = "正在登录…"
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            EhEngine.signIn(null, platform.http().client(), username, password)
+                        }
+                    }
+                    message = result.fold(
+                        onSuccess = { user ->
+                            val copied = copyAccountCookies()
+                            if (copied) {
+                                CoreSettings.setLogin(true)
+                                loggedIn = true
+                                password = ""
+                                "登录成功：$user"
+                            } else {
+                                "登录成功但未取得登录 Cookie：$user"
+                            }
+                        },
+                        onFailure = { "登录失败：${it.message}" },
+                    )
+                }
+            }) { Text("登录") }
+
+            Text("Cookie 登录", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "可粘贴整段 Cookie（name=value; ...）或从剪贴板读取。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = cookieInput,
+                onValueChange = { cookieInput = it },
+                label = { Text("ipb_member_id / ipb_pass_hash / igneous") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    runCatching {
+                        val text = Toolkit.getDefaultToolkit().systemClipboard
+                            .getData(DataFlavor.stringFlavor) as? String
+                        if (text.isNullOrBlank()) {
+                            message = "剪贴板没有文本"
+                        } else {
+                            cookieInput = text
+                            message = "已读取剪贴板"
+                        }
+                    }.onFailure {
+                        message = "读取剪贴板失败：${it.message}"
+                    }
+                }) { Text("读取剪贴板") }
+                Button(onClick = {
+                    val values = parseCookieInput(cookieInput)
+                    if (values["ipb_member_id"].isNullOrEmpty() || values["ipb_pass_hash"].isNullOrEmpty()) {
+                        message = "Cookie 缺少 ipb_member_id 或 ipb_pass_hash"
+                        return@Button
+                    }
+                    for (domain in EH_COOKIE_DOMAINS) {
+                        for ((name, value) in values) {
+                            platform.cookies().put(domain, name, value)
+                        }
+                    }
+                    CoreSettings.setLogin(true)
+                    loggedIn = true
+                    message = "Cookie 已保存，正在校验…"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                EhEngine.getFavorites(
+                                    null,
+                                    platform.http().client(),
+                                    EhUrl.getFavoritesUrl(),
+                                    false,
+                                )
+                            }
+                        }
+                        message = result.fold(
+                            onSuccess = { "登录成功，当前收藏 ${it.galleryInfoList.size} 条" },
+                            onFailure = { "Cookie 已保存，校验失败：${it.message}" },
+                        )
+                    }
+                }) { Text("保存 Cookie") }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = {
                     platform.cookies().clear()
                     CoreSettings.setLogin(false)
+                    loggedIn = false
+                    cookieInput = ""
                     message = "Cookie 已清除"
                 }) { Text("清除 Cookie") }
                 Button(onClick = {
@@ -245,8 +359,49 @@ private fun formatSize(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
 }
 
-private fun chooseDirectory(): File? {
-    val chooser = JFileChooser().apply {
+private val EH_COOKIE_DOMAINS = listOf("e-hentai.org", "exhentai.org", "forums.e-hentai.org")
+
+private fun copyAccountCookies(): Boolean {
+    val platform = DesktopBootstrap.get()
+    var copied = false
+    for (name in listOf("ipb_member_id", "ipb_pass_hash", "igneous")) {
+        val value = platform.cookies().get("forums.e-hentai.org", name) ?: continue
+        for (domain in EH_COOKIE_DOMAINS) {
+            platform.cookies().put(domain, name, value)
+        }
+        if (name != "igneous") {
+            copied = true
+        }
+    }
+    return copied
+}
+
+internal fun parseCookieInput(raw: String): Map<String, String> {
+    val result = LinkedHashMap<String, String>()
+    val known = setOf("ipb_member_id", "ipb_pass_hash", "igneous")
+    for (part in raw.replace("\r", "\n").split(';', '\n')) {
+        var text = part.trim()
+        if (text.startsWith("Cookie:", ignoreCase = true)) {
+            text = text.substring("Cookie:".length).trim()
+        }
+        val equals = text.indexOf('=')
+        val colon = text.indexOf(':')
+        val index = when {
+            equals > 0 && (colon < 0 || equals < colon) -> equals
+            colon > 0 -> colon
+            else -> -1
+        }
+        if (index <= 0) continue
+        val name = text.substring(0, index).trim()
+        val value = text.substring(index + 1).trim()
+        if (name in known && value.isNotEmpty()) {
+            result[name] = value
+        }
+    }
+    return result
+}
+
+private fun chooseDirectory(): File? {    val chooser = JFileChooser().apply {
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
         dialogTitle = "选择下载目录"
     }
