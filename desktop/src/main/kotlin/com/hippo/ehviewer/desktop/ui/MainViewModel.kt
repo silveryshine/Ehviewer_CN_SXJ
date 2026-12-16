@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.unit.IntSize
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequest
@@ -35,6 +36,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -74,7 +77,7 @@ data class DownloadsUiState(
     val error: String? = null,
 )
 
-data class ReaderPage(val index: Int, val file: StorageRef?)
+data class ReaderPage(val index: Int, val file: StorageRef?, val archiveEntry: String? = null)
 
 enum class ReaderFitMode(val label: String) {
     FIT("适应"),
@@ -105,6 +108,7 @@ data class ReaderUiState(
     val direction: ReaderDirection = ReaderDirection.LTR,
     val fitMode: ReaderFitMode = ReaderFitMode.FIT,
     val online: Boolean = false,
+    val archive: Boolean = false,
 )
 
 /**
@@ -148,13 +152,17 @@ class MainViewModel {
 
     val readerPageBitmaps = mutableStateMapOf<Int, ImageBitmap>()
     val readerPageErrors = mutableStateMapOf<Int, String>()
+    val readerPageDimensions = mutableStateMapOf<Int, IntSize>()
     private val readerPageLoading = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+    private val decodeSemaphore = Semaphore(3)
     private var progressSaveJob: Job? = null
 
     private var readerJob: Job? = null
     private var readerGeneration = 0
     private var readerQueen: SpiderQueen? = null
     private var readerOriginImage = true
+    private var zipArchive: java.util.zip.ZipFile? = null
+    private var archiveProgressKey: String? = null
     private val readerCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<Int, ImageBitmap>(4, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ImageBitmap>?): Boolean =
@@ -197,6 +205,9 @@ class MainViewModel {
                     )
                 }
                 openReader(detail, detail)
+            }
+            "archive" -> System.getenv("EHV_ARCHIVE_PATH")?.let { path ->
+                openArchive(java.nio.file.Paths.get(path))
             }
             "detail" -> {
                 loadHome()
@@ -324,17 +335,75 @@ class MainViewModel {
         route = detailBackRoute
     }
 
+    fun openArchive(path: java.nio.file.Path) {
+        val zip = try {
+            java.util.zip.ZipFile(path.toFile())
+        } catch (e: Exception) {
+            return
+        }
+        val entries = zip.entries().asSequence()
+            .filter { !it.isDirectory }
+            .map { it.name }
+            .filter { name ->
+                name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp")
+            }
+            .filter { !it.startsWith("__MACOSX/") && !it.substringAfterLast('/').startsWith(".") }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            .toList()
+        if (entries.isEmpty()) {
+            zip.close()
+            return
+        }
+
+        val backRoute = route
+        val info = GalleryInfo().apply {
+            gid = path.toString().hashCode().toLong().let { if (it < 0) -it else it }
+            title = path.fileName?.toString() ?: "archive"
+            pages = entries.size
+        }
+        readerJob?.cancel()
+        readerQueen?.close()
+        readerQueen = null
+        zipArchive?.close()
+        zipArchive = zip
+        readerOriginImage = false
+        archiveProgressKey = "archive_progress_" + Integer.toHexString(path.toString().hashCode())
+        readerGeneration++
+        val generation = readerGeneration
+        readerCache.clear()
+        readerPageBitmaps.clear()
+        readerPageErrors.clear()
+        readerPageDimensions.clear()
+        readerPageLoading.clear()
+        val pages = entries.mapIndexed { index, entry -> ReaderPage(index, null, entry) }
+        val saved = DesktopBootstrap.get().settings().getInt(archiveProgressKey, 0).coerceIn(0, pages.lastIndex)
+        route = Route.Reader(info, backRoute)
+        readerState = ReaderUiState(
+            info = info,
+            pages = pages,
+            index = saved,
+            loading = true,
+            archive = true,
+        )
+        logger.info("archive opened: path={}, pages={}, index={}", path, pages.size, saved)
+        loadReaderPage(saved)
+    }
+
     fun openReader(info: GalleryInfo, detail: GalleryDetail? = null) {
         val backRoute = route
         route = Route.Reader(info, backRoute)
         readerJob?.cancel()
         readerQueen?.close()
         readerQueen = null
+        zipArchive?.close()
+        zipArchive = null
+        archiveProgressKey = null
         readerGeneration++
         val generation = readerGeneration
         readerCache.clear()
         readerPageBitmaps.clear()
         readerPageErrors.clear()
+        readerPageDimensions.clear()
         readerPageLoading.clear()
         readerState = ReaderUiState(
             info = info,
@@ -440,9 +509,13 @@ class MainViewModel {
     fun saveReaderProgress(index: Int) {
         val state = readerState ?: return
         if (index !in state.pages.indices) return
-        DesktopBootstrap.get().settings().putInt(progressKey(state.info.gid), index)
+        val key = archiveProgressKey ?: progressKey(state.info.gid)
+        DesktopBootstrap.get().settings().putInt(key, index)
         if (state.index != index) {
             readerState = state.copy(index = index)
+        }
+        if (archiveProgressKey != null) {
+            return
         }
         val info = state.info
         progressSaveJob?.cancel()
@@ -547,10 +620,14 @@ class MainViewModel {
         readerJob?.cancel()
         readerQueen?.close()
         readerQueen = null
+        zipArchive?.close()
+        zipArchive = null
+        archiveProgressKey = null
         readerGeneration++
         readerCache.clear()
         readerPageBitmaps.clear()
         readerPageErrors.clear()
+        readerPageDimensions.clear()
         readerPageLoading.clear()
         readerState = null
         route = backRoute
@@ -571,11 +648,18 @@ class MainViewModel {
                 readerPageLoading.remove(index)
                 return@launch
             }
-            logger.info("continuous page {} loaded={}", index, result.bitmap != null)
+            logger.info(
+                "continuous page {} loaded={} size={}x{}",
+                index,
+                result.bitmap != null,
+                result.bitmap?.width ?: 0,
+                result.bitmap?.height ?: 0,
+            )
             withContext(Dispatchers.Swing) {
                 if (generation == readerGeneration) {
                     if (result.bitmap != null) {
                         readerPageBitmaps[index] = result.bitmap
+                        readerPageDimensions[index] = IntSize(result.bitmap.width, result.bitmap.height)
                         readerPageErrors.remove(index)
                         trimReaderPages(index)
                     } else {
@@ -637,6 +721,9 @@ class MainViewModel {
             }
             withContext(Dispatchers.Swing) {
                 if (generation == readerGeneration && readerState?.index == index) {
+                    if (bitmap != null) {
+                        readerPageDimensions[index] = IntSize(bitmap.width, bitmap.height)
+                    }
                     readerState = readerState?.copy(
                         bitmap = bitmap,
                         loading = false,
@@ -685,36 +772,66 @@ class MainViewModel {
 
     private data class DecodeResult(val bitmap: ImageBitmap?, val error: String?)
 
-    private fun decodeReaderPage(page: ReaderPage): DecodeResult {
-        return try {
-            var cacheHit = false
-            var cacheMiss = false
-            val bytes = if (page.file != null) {
-                page.file.openInputStream().use { it.readBytes() }
-            } else {
-                val info = readerState?.info ?: return DecodeResult(null, "阅读器状态丢失")
-                val cached = ReadPageCache.get(info.gid, page.index, readerOriginImage)
-                if (cached != null) {
-                    cacheHit = true
-                    logger.info("read cache hit: gid={}, index={}", info.gid, page.index)
-                    cached
-                } else {
-                    cacheMiss = true
-                    readerQueen?.fetchPageBytes(page.index)
-                        ?: return DecodeResult(null, "没有可用的图片来源")
+    private suspend fun decodeReaderPage(page: ReaderPage): DecodeResult =
+        decodeSemaphore.withPermit {
+            try {
+                if (page.archiveEntry != null) {
+                    val zip = zipArchive ?: return@withPermit DecodeResult(null, "归档已关闭")
+                    val entry = zip.getEntry(page.archiveEntry)
+                        ?: return@withPermit DecodeResult(null, "归档条目不存在")
+                    val bytes = synchronized(zip) {
+                        zip.getInputStream(entry).use { it.readBytes() }
+                    }
+                    return@withPermit DecodeResult(decodeSkiaBitmap(bytes), null)
                 }
+                var cacheHit = false
+                var cacheMiss = false
+                val bytes = if (page.file != null) {
+                    page.file.openInputStream().use { it.readBytes() }
+                } else {
+                    val info = readerState?.info ?: return@withPermit DecodeResult(null, "阅读器状态丢失")
+                    val cached = ReadPageCache.get(info.gid, page.index, readerOriginImage)
+                    if (cached != null) {
+                        cacheHit = true
+                        logger.info("read cache hit: gid={}, index={}", info.gid, page.index)
+                        cached
+                    } else {
+                        cacheMiss = true
+                        readerQueen?.fetchPageBytes(page.index)
+                            ?: return@withPermit DecodeResult(null, "没有可用的图片来源")
+                    }
+                }
+                val bitmap = decodeSkiaBitmap(bytes)
+                if (cacheMiss && !cacheHit && page.file == null) {
+                    readerState?.info?.let { ReadPageCache.put(it.gid, page.index, readerOriginImage, bytes) }
+                }
+                DecodeResult(bitmap, null)
+            } catch (e: Throwable) {
+                readerState?.info?.let { info ->
+                    ReadPageCache.remove(info.gid, page.index, readerOriginImage)
+                }
+                DecodeResult(null, describeReaderError(e))
             }
-            val bitmap = org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-            if (cacheMiss && !cacheHit && page.file == null) {
-                readerState?.info?.let { ReadPageCache.put(it.gid, page.index, readerOriginImage, bytes) }
-            }
-            DecodeResult(bitmap, null)
-        } catch (e: Throwable) {
-            readerState?.info?.let { info ->
-                ReadPageCache.remove(info.gid, page.index, readerOriginImage)
-            }
-            DecodeResult(null, describeReaderError(e))
         }
+
+    private fun decodeSkiaBitmap(bytes: ByteArray): ImageBitmap {
+        val source = org.jetbrains.skia.Image.makeFromEncoded(bytes)
+        val maxDimension = 2048
+        val width = source.width
+        val height = source.height
+        if (maxOf(width, height) <= maxDimension) {
+            return source.toComposeImageBitmap()
+        }
+        val scale = maxDimension.toFloat() / maxOf(width, height)
+        val targetWidth = (width * scale).toInt().coerceAtLeast(1)
+        val targetHeight = (height * scale).toInt().coerceAtLeast(1)
+        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(targetWidth, targetHeight)
+        surface.canvas.drawImageRect(
+            source,
+            org.jetbrains.skia.Rect.makeWH(width.toFloat(), height.toFloat()),
+            org.jetbrains.skia.Rect.makeWH(targetWidth.toFloat(), targetHeight.toFloat()),
+        )
+        return surface.makeImageSnapshot().toComposeImageBitmap()
     }
 
     private fun describeReaderError(e: Throwable): String = when (e) {

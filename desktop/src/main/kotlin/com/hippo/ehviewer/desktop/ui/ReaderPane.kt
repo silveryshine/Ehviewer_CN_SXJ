@@ -1,6 +1,6 @@
 package com.hippo.ehviewer.desktop.ui
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.Image
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,11 +70,13 @@ fun ReaderPane(viewModel: MainViewModel) {
     val focusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.index)
+    val scrollbarAdapter = rememberScrollbarAdapter(listState)
     val windowState = LocalWindowState.current
     var lastWheelAt by remember { mutableStateOf(0L) }
     var fullscreen by remember { mutableStateOf(false) }
     var zoom by remember(state.index, state.fitMode) { mutableStateOf(1f) }
     var pan by remember(state.index, state.fitMode) { mutableStateOf(Offset.Zero) }
+    var jumpText by remember { mutableStateOf("") }
 
     fun setFullscreen(value: Boolean) {
         fullscreen = value
@@ -196,14 +201,24 @@ fun ReaderPane(viewModel: MainViewModel) {
     ) {
         when (state.mode) {
             ReaderMode.CONTINUOUS -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(state.pages.size) { index ->
-                        ContinuousPage(viewModel, index)
+                Box(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(top = 52.dp, bottom = 132.dp, end = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(state.pages.size) { index ->
+                            ContinuousPage(viewModel, index)
+                        }
                     }
+                    VerticalScrollbar(
+                        adapter = scrollbarAdapter,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(top = 52.dp, bottom = 132.dp)
+                            .width(12.dp),
+                    )
                 }
             }
 
@@ -225,7 +240,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = 52.dp, bottom = 84.dp)
+                        .padding(top = 52.dp, bottom = 132.dp)
                         .graphicsLayer {
                             scaleX = zoom
                             scaleY = zoom
@@ -350,7 +365,11 @@ fun ReaderPane(viewModel: MainViewModel) {
             }
             Spacer(Modifier.width(6.dp))
             Text(
-                if (state.online) "在线" else "本地",
+                when {
+                    state.archive -> "归档"
+                    state.online -> "在线"
+                    else -> "本地"
+                },
                 color = Color(0xFFBBBBBB),
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -404,6 +423,29 @@ fun ReaderPane(viewModel: MainViewModel) {
                     onClick = ::goNext,
                     enabled = state.pages.isNotEmpty() && state.index < state.pages.lastIndex,
                 ) { Text("下一页") }
+                Spacer(Modifier.width(16.dp))
+                OutlinedTextField(
+                    value = jumpText,
+                    onValueChange = { value -> jumpText = value.filter { it.isDigit() }.take(6) },
+                    singleLine = true,
+                    placeholder = { Text("页") },
+                    modifier = Modifier.width(84.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Button(
+                    onClick = {
+                        val page = jumpText.toIntOrNull()
+                        if (page != null && page in 1..state.pages.size) {
+                            val target = page - 1
+                            if (state.mode == ReaderMode.CONTINUOUS) {
+                                scope.launch { listState.scrollToItem(target) }
+                            } else {
+                                viewModel.readerGoTo(target)
+                            }
+                            jumpText = ""
+                        }
+                    },
+                ) { Text("跳转") }
             }
             Spacer(Modifier.height(4.dp))
             Text(
@@ -432,7 +474,7 @@ private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
         second?.let { viewModel.ensureReaderPage(it) }
     }
     Row(
-        Modifier.fillMaxSize().padding(top = 52.dp, bottom = 84.dp),
+        Modifier.fillMaxSize().padding(top = 52.dp, bottom = 132.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (state.direction == ReaderDirection.LTR) {
@@ -476,6 +518,7 @@ private fun ContinuousPage(viewModel: MainViewModel, index: Int) {
     }
     val image = viewModel.readerPageBitmaps[index]
     val error = viewModel.readerPageErrors[index]
+    val dimension = viewModel.readerPageDimensions[index]
     when {
         image != null -> Image(
             bitmap = image,
@@ -497,8 +540,17 @@ private fun ContinuousPage(viewModel: MainViewModel, index: Int) {
             }
         }
 
+        dimension != null -> Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(dimension.width.toFloat() / dimension.height),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator()
+        }
+
         else -> Box(
-            Modifier.fillMaxWidth().height(480.dp),
+            Modifier.fillMaxWidth().aspectRatio(0.7f),
             contentAlignment = Alignment.Center,
         ) {
             CircularProgressIndicator()

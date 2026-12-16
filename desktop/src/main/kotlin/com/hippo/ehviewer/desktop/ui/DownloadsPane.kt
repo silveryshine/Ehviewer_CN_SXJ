@@ -34,6 +34,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -87,6 +90,10 @@ fun DownloadsPane(viewModel: MainViewModel) {
         ) {
             Text("下载记录 · ${filtered.size}/${state.items.size}", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
+            Button(onClick = {
+                chooseArchive()?.let { file -> viewModel.openArchive(file.toPath()) }
+            }) { Text("打开 ZIP") }
+            Spacer(Modifier.width(8.dp))
             Button(onClick = viewModel::loadDownloads) { Text("刷新") }
         }
 
@@ -341,6 +348,15 @@ private fun isCurrentOrigin(info: DownloadInfo, resolution: String?): Boolean = 
     DownloadInfo.IMAGE_MODE_ORIGIN -> true
     DownloadInfo.IMAGE_MODE_NORMAL -> false
     else -> resolution != null && !resolution.startsWith("1280×")
+}
+
+private fun chooseArchive(): File? {
+    val chooser = JFileChooser().apply {
+        fileSelectionMode = JFileChooser.FILES_ONLY
+        dialogTitle = "打开 ZIP 归档"
+        fileFilter = FileNameExtensionFilter("ZIP archive (*.zip)", "zip")
+    }
+    return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }
 
 private fun stateText(state: Int): String = when (state) {    DownloadInfo.STATE_INVALID -> "无效"
