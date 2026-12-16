@@ -10,7 +10,9 @@ import androidx.compose.ui.unit.IntSize
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequest
+import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.data.ArchiverData
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
@@ -18,6 +20,7 @@ import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.client.exception.Image509Exception
 import com.hippo.ehviewer.core.CoreSettings
+import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.dao.DownloadInfo
@@ -38,6 +41,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.nio.file.Files
+import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -111,6 +117,15 @@ data class ReaderUiState(
     val archive: Boolean = false,
 )
 
+data class ArchiveUiState(
+    val loading: Boolean = false,
+    val active: Boolean = false,
+    val data: ArchiverData? = null,
+    val progress: Float? = null,
+    val message: String? = null,
+    val error: String? = null,
+)
+
 /**
  * Compose 状态层：把 EhClient 回调包装为挂起函数，并统一切回 Swing 线程更新 UI。
  */
@@ -146,6 +161,11 @@ class MainViewModel {
 
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
         private set
+
+    var archiveUi by mutableStateOf<ArchiveUiState?>(null)
+        private set
+
+    private var archiveDetail: GalleryDetail? = null
 
     var readerState by mutableStateOf<ReaderUiState?>(null)
         private set
@@ -335,8 +355,202 @@ class MainViewModel {
         route = detailBackRoute
     }
 
-    fun openArchive(path: java.nio.file.Path) {
-        val zip = try {
+    fun openArchiveDialog(detail: GalleryDetail) {
+        val url = detail.archiveUrl
+        if (url.isNullOrEmpty()) {
+            return
+        }
+        archiveDetail = detail
+        archiveUi = ArchiveUiState(loading = true)
+        scope.launch {
+            val data = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.getArchiver(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        url,
+                        detail.gid,
+                        detail.token,
+                    )
+                }.getOrNull()
+            }
+            withContext(Dispatchers.Swing) {
+                archiveUi = if (data != null) {
+                    ArchiveUiState(data = data)
+                } else {
+                    ArchiveUiState(error = "获取归档信息失败，请确认已登录")
+                }
+            }
+        }
+    }
+
+    fun closeArchiveDialog() {
+        if (archiveUi?.active == true) {
+            return
+        }
+        archiveUi = null
+        archiveDetail = null
+    }
+
+    fun startArchiveDownload(origin: Boolean) {
+        val detail = archiveDetail ?: return
+        val data = archiveUi?.data ?: return
+        val formUrl = if (origin) data.originalUrl else data.resampleUrl
+        if (formUrl.isNullOrEmpty()) {
+            archiveUi = archiveUi?.copy(error = "该档位不可用")
+            return
+        }
+        archiveUi = archiveUi?.copy(active = true, progress = 0f, message = "准备下载归档…", error = null)
+        scope.launch {
+            try {
+                val count = downloadAndExtractArchive(detail, data, origin)
+                withContext(Dispatchers.Swing) {
+                    archiveUi = archiveUi?.copy(
+                        active = false,
+                        progress = 1f,
+                        message = "完成：已解压 $count 页",
+                    )
+                }
+                refreshDownloads()
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Swing) {
+                    archiveUi = archiveUi?.copy(
+                        active = false,
+                        error = e.message ?: e.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadAndExtractArchive(
+        detail: GalleryDetail,
+        data: ArchiverData,
+        origin: Boolean,
+    ): Int {
+        val platform = DesktopBootstrap.get()
+        val client = platform.http().client()
+        val archiveUrl = detail.archiveUrl ?: throw IllegalStateException("缺少归档页面地址")
+        val formUrl = (if (origin) data.originalUrl else data.resampleUrl)
+            ?: throw IllegalStateException("该档位不可用")
+        val dltype = if (origin) "org" else "res"
+        val dlcheck = if (origin) "Download Original Archive" else "Download Resample Archive"
+
+        val directUrl = withContext(Dispatchers.IO) {
+            EhEngine.downloadArchiver(null, client, formUrl, archiveUrl, dltype, dlcheck)
+        } ?: throw IllegalStateException("无法获取归档下载地址")
+        val temp = withContext(Dispatchers.IO) { Files.createTempFile("eh-archive-", ".zip") }
+        try {
+            val request = withContext(Dispatchers.IO) { EhRequestBuilder(directUrl, archiveUrl).build() }
+            withContext(Dispatchers.IO) {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("归档下载失败：HTTP ${response.code()}")
+                    }
+                    val body = response.body() ?: throw IllegalStateException("归档响应为空")
+                    val total = body.contentLength()
+                    var copied = 0L
+                    var lastUpdate = 0L
+                    body.byteStream().use { input ->
+                        Files.newOutputStream(temp).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                copied += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastUpdate > 200) {
+                                    lastUpdate = now
+                                    val progress = if (total > 0) copied.toFloat() / total else null
+                                    withContext(Dispatchers.Swing) {
+                                        archiveUi = archiveUi?.copy(
+                                            progress = progress,
+                                            message = "下载归档 ${formatBytes(copied)} / ${formatBytes(total)}",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                archiveUi = archiveUi?.copy(progress = 1f, message = "解压归档…")
+            }
+            val count = withContext(Dispatchers.IO) { extractArchive(temp, platform.storage(), detail) }
+            if (count <= 0) {
+                throw IllegalStateException("归档里没有图片")
+            }
+            withContext(Dispatchers.IO) { saveArchiverDownload(detail, count, origin) }
+            return count
+        } finally {
+            withContext(Dispatchers.IO) { runCatching { Files.deleteIfExists(temp) } }
+        }
+    }
+
+    private fun extractArchive(zip: java.nio.file.Path, storage: Storage, detail: GalleryDetail): Int {
+        val dir = SpiderDen.getGalleryDownloadDir(storage, detail)
+        storage.ensureDirectory(dir)
+        dir.children()?.forEach { child ->
+            if (!child.isDirectory()) {
+                child.delete()
+            }
+        }
+        val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
+        var count = 0
+        ZipInputStream(Files.newInputStream(zip)).use { input ->
+            while (true) {
+                val entry = input.nextEntry ?: break
+                if (entry.isDirectory || entry.name.contains("..")) {
+                    continue
+                }
+                val extension = entry.name.substringAfterLast('.', "").lowercase()
+                if (extension !in extensions) {
+                    continue
+                }
+                val file = dir.child(String.format(Locale.US, "%08d.%s", count + 1, extension))
+                file.openOutputStream().use { output ->
+                    input.copyTo(output)
+                }
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun saveArchiverDownload(detail: GalleryDetail, count: Int, origin: Boolean) {
+        val info = DownloadInfo(detail.gid).apply {
+            token = detail.token
+            title = detail.title
+            titleJpn = detail.titleJpn
+            thumb = detail.thumb
+            category = detail.category
+            posted = detail.posted
+            uploader = detail.uploader
+            rating = detail.rating
+            simpleLanguage = detail.simpleLanguage
+            pages = count
+            total = count
+            downloaded = count
+            finished = count
+            state = DownloadInfo.STATE_FINISH
+            label = "Archiver"
+            time = System.currentTimeMillis()
+            imageMode = if (origin) DownloadInfo.IMAGE_MODE_ORIGIN else DownloadInfo.IMAGE_MODE_NORMAL
+        }
+        DesktopBootstrap.get().repositories.downloads().upsert(info)
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 0) return "?"
+        if (bytes < 1024) return "$bytes B"
+        val kb = bytes / 1024.0
+        if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+        return String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    }
+
+    fun openArchive(path: java.nio.file.Path) {        val zip = try {
             java.util.zip.ZipFile(path.toFile())
         } catch (e: Exception) {
             return

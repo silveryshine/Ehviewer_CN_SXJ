@@ -4,6 +4,7 @@ import com.hippo.ehviewer.client.EhClient;
 import com.hippo.ehviewer.client.EhEngine;
 import com.hippo.ehviewer.client.EhRequest;
 import com.hippo.ehviewer.client.EhUrl;
+import com.hippo.ehviewer.client.data.ArchiverData;
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.core.platform.StorageRef;
@@ -72,6 +73,8 @@ public final class SpikeCli {
         long downloadGid = 0L;
         String downloadToken = null;
         int downloadIndex = 0;
+        long archiveGid = 0L;
+        String archiveToken = null;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -119,6 +122,12 @@ public final class SpikeCli {
                     break;
                 case "--download-index":
                     downloadIndex = Integer.parseInt(args[++i]);
+                    break;
+                case "--archive-gid":
+                    archiveGid = Long.parseLong(args[++i]);
+                    break;
+                case "--archive-token":
+                    archiveToken = args[++i];
                     break;
                 case "--help":
                     printHelp();
@@ -182,6 +191,11 @@ public final class SpikeCli {
 
         if (downloadGid != 0L && downloadToken != null && !downloadToken.isEmpty()) {
             runDownload(platform, downloadGid, downloadToken, downloadIndex);
+            System.exit(0);
+        }
+
+        if (archiveGid != 0L && archiveToken != null && !archiveToken.isEmpty()) {
+            runArchiveInfo(platform, archiveGid, archiveToken);
             System.exit(0);
         }
 
@@ -333,6 +347,30 @@ public final class SpikeCli {
             return "exhentai home: HTTP " + response.code()
                     + ", accessible=" + ok
                     + ", len=" + body.length();
+        }
+    }
+
+    private static void runArchiveInfo(Platform platform, long gid, String token) {
+        try {
+            OkHttpClient client = platform.http().client();
+            GalleryDetail detail = EhEngine.getGalleryDetail(
+                    null, client, EhUrl.getGalleryDetailUrl(gid, token));
+            System.out.println("[archive] detail.archiveUrl=" + detail.archiveUrl);
+            if (detail.archiveUrl == null || detail.archiveUrl.isEmpty()) {
+                System.out.println("[archive] no archive URL for this gallery");
+                return;
+            }
+            ArchiverData data = EhEngine.getArchiver(
+                    null, client, detail.archiveUrl, gid, token);
+            System.out.println("[archive] name=" + data.galleryName);
+            System.out.println("[archive] funds=" + data.funds);
+            System.out.println("[archive] original=" + data.originalCost + " / "
+                    + data.originalSize + " url=" + (data.originalUrl != null));
+            System.out.println("[archive] resample=" + data.resampleCost + " / "
+                    + data.resampleSize + " url=" + (data.resampleUrl != null));
+        } catch (Throwable e) {
+            System.out.println("[archive] failed: " + e);
+            e.printStackTrace();
         }
     }
 

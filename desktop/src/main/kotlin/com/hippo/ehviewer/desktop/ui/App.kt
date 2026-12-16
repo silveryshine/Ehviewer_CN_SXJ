@@ -80,6 +80,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                     }
                 }
             }
+            ArchiveDownloadDialog(viewModel)
         }
     }
 
@@ -325,6 +326,10 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                     Button(onClick = { viewModel.download(detail) }, enabled = downloadEnabled) {
                         Text(downloadLabel)
                     }
+                    Button(
+                        onClick = { viewModel.openArchiveDialog(detail) },
+                        enabled = !detail.archiveUrl.isNullOrEmpty(),
+                    ) { Text("归档下载") }
                 }
             }
         }
