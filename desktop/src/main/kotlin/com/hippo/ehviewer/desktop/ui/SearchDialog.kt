@@ -73,11 +73,11 @@ fun SearchDialog(viewModel: MainViewModel) {
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                TagSearchField(
+                    viewModel = viewModel,
                     value = keyword,
                     onValueChange = { keyword = it },
-                    singleLine = true,
-                    label = { Text("关键词 / 标签 / 上传者") },
+                    label = "关键词 / 标签 / 上传者",
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {

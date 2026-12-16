@@ -409,6 +409,18 @@ fun SettingsPane(viewModel: MainViewModel) {
             }
         }
 
+        SettingsSection("标签翻译") {
+            Text(
+                viewModel.tagDatabaseMessage ?: "标签翻译尚未加载",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "用于搜索框中文/英文标签自动补全；首次使用需要下载翻译数据。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = { viewModel.loadTagDatabase(true) }) { Text("更新标签翻译") }
+        }
+
         SettingsSection("Android 数据导出") {
             Text(
                 "导出为 Android 可导入的 eh.export.db（表结构、user_version=8 对齐）。" +

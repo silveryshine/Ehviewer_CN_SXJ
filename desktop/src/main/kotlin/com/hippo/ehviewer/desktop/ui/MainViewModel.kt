@@ -12,6 +12,7 @@ import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.EhTagDatabase
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.ArchiverData
 import com.hippo.ehviewer.client.data.GalleryDetail
@@ -23,6 +24,7 @@ import com.hippo.ehviewer.client.exception.Image509Exception
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
+import com.hippo.ehviewer.core.util.Pair
 import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.core.search.AdvanceSearch
 import com.hippo.ehviewer.dao.DownloadInfo
@@ -32,6 +34,7 @@ import com.hippo.ehviewer.dao.LocalFavoriteInfo
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.ReadPageCache
+import com.hippo.ehviewer.desktop.TagTranslationStore
 import com.hippo.ehviewer.desktop.ArchiveHandle
 import com.hippo.ehviewer.desktop.SevenZipArchiveHandle
 import com.hippo.ehviewer.desktop.ZipArchiveHandle
@@ -243,6 +246,17 @@ class MainViewModel {
     var quickSearchMessage by mutableStateOf<String?>(null)
         private set
 
+    var tagDatabaseMessage by mutableStateOf<String?>(null)
+        private set
+
+    var tagDatabaseReady by mutableStateOf(false)
+        private set
+
+    var tagDatabaseVersion by mutableStateOf(0)
+        private set
+
+    private var tagDatabase: EhTagDatabase? = null
+
     var downloadLabels by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -305,6 +319,7 @@ class MainViewModel {
                 }
             }
         }
+        scope.launch { loadTagDatabaseInternal(false) }
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
             "settings" -> route = Route.Settings
             "search" -> openSearchDialog()
@@ -386,6 +401,48 @@ class MainViewModel {
             }
             withContext(Dispatchers.Swing) { quickSearches = list }
         }
+    }
+
+    fun loadTagDatabase(force: Boolean = true) {
+        scope.launch { loadTagDatabaseInternal(force) }
+    }
+
+    private suspend fun loadTagDatabaseInternal(force: Boolean) {
+        withContext(Dispatchers.Swing) {
+            tagDatabaseMessage = if (force) "正在更新标签翻译…" else "正在加载标签翻译…"
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                TagTranslationStore.loadOrUpdate(
+                    force,
+                    DesktopBootstrap.get().http().client(),
+                )
+            }
+        }
+        withContext(Dispatchers.Swing) {
+            result.fold(
+                onSuccess = { db ->
+                    tagDatabase = db
+                    tagDatabaseReady = db != null
+                    tagDatabaseVersion++
+                    logger.info("tag database loaded: entries={}", db?.tagList?.size ?: 0)
+                    tagDatabaseMessage = if (db != null) {
+                        "标签翻译已就绪：${db.tagList.size} 条"
+                    } else {
+                        "标签翻译不可用"
+                    }
+                },
+                onFailure = { error ->
+                    tagDatabaseReady = tagDatabase != null
+                    tagDatabaseMessage = "标签翻译不可用：${error.message ?: error.javaClass.simpleName}"
+                },
+            )
+        }
+    }
+
+    fun tagSuggestions(query: String): List<Pair<String, String>> {
+        if (query.isBlank()) return emptyList()
+        return tagDatabase?.suggest(query).orEmpty()
     }
 
     fun closeSearchDialog() {

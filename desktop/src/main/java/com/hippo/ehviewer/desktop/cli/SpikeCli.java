@@ -6,6 +6,7 @@ import com.hippo.ehviewer.client.EhRequest;
 import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.client.data.ArchiverData;
 import com.hippo.ehviewer.client.data.GalleryDetail;
+import com.hippo.ehviewer.desktop.TagTranslationStore;
 import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.core.platform.StorageRef;
 import com.hippo.ehviewer.dao.DownloadInfo;
@@ -76,6 +77,8 @@ public final class SpikeCli {
         long archiveGid = 0L;
         String archiveToken = null;
         boolean dumpLibrary = false;
+        boolean tagInfo = false;
+        boolean tagUpdate = false;
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -132,6 +135,12 @@ public final class SpikeCli {
                     break;
                 case "--dump-library":
                     dumpLibrary = true;
+                    break;
+                case "--tag-info":
+                    tagInfo = true;
+                    break;
+                case "--tag-update":
+                    tagUpdate = true;
                     break;
                 case "--help":
                     printHelp();
@@ -203,6 +212,23 @@ public final class SpikeCli {
                         + " lastPage=" + item.lastPage
                         + " mode=" + item.imageMode
                         + " path=" + item.sourcePath);
+            }
+            System.exit(0);
+        }
+
+        if (tagInfo || tagUpdate) {
+            try {
+                com.hippo.ehviewer.client.EhTagDatabase db = tagUpdate
+                        ? TagTranslationStore.INSTANCE.loadOrUpdate(true, platform.http().client())
+                        : TagTranslationStore.INSTANCE.loadCached();
+                if (db == null) {
+                    System.out.println("[tags] no cached database");
+                } else {
+                    System.out.println("[tags] entries=" + db.getTagList().size());
+                    System.out.println("[tags] suggest(female)=" + db.suggest("female").size());
+                }
+            } catch (Throwable e) {
+                System.out.println("[tags] failed: " + e);
             }
             System.exit(0);
         }

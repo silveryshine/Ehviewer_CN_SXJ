@@ -71,6 +71,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                 )
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     TopBar(
+                        viewModel = viewModel,
                         query = query,
                         onQueryChange = { query = it },
                         onSearch = { viewModel.search(query) },
@@ -156,6 +157,7 @@ private fun SidebarItem(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun TopBar(
+    viewModel: MainViewModel,
     query: String,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
@@ -167,11 +169,11 @@ private fun TopBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedTextField(
+        TagSearchField(
+            viewModel = viewModel,
             value = query,
             onValueChange = onQueryChange,
-            singleLine = true,
-            label = { Text("搜索 / 标签 / 上传者") },
+            label = "搜索 / 标签 / 上传者",
             modifier = Modifier.weight(1f),
         )
         Button(onClick = onSearch) { Text("搜索") }
