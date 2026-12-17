@@ -2,6 +2,7 @@ package com.hippo.ehviewer.desktop.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +20,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -174,59 +176,83 @@ private fun LibraryCard(
     onSelect: (Boolean) -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.Top) {
-            if (selectionMode) {
-                Checkbox(checked = selected, onCheckedChange = onSelect)
-                Spacer(Modifier.width(4.dp))
-            }
-            Thumbnail(
-                url = item.thumb,
-                modifier = Modifier.size(width = 82.dp, height = 112.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    item.title ?: "(无标题)",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+        Column {
+            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
+                if (selectionMode) {
+                    Checkbox(checked = selected, onCheckedChange = onSelect)
+                    Spacer(Modifier.width(4.dp))
+                }
+                Thumbnail(
+                    url = item.thumb,
+                    modifier = Modifier.size(width = 82.dp, height = 112.dp),
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${sourceLabel(item)} · ${item.pages} 页",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    "进度 ${item.lastPage + 1} / ${item.pages}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    "上次阅读 ${formatTime(item.lastReadTime)}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (tags.isNotEmpty()) {
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        tags.take(3).joinToString(" · ") +
-                            if (tags.size > 3) " +${tags.size - 3}" else "",
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
+                        item.title ?: "(无标题)",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                } else {
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "无标签缓存",
-                        style = MaterialTheme.typography.labelSmall,
+                        "${sourceLabel(item)} · ${item.pages} 页",
+                        style = MaterialTheme.typography.bodySmall,
                     )
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(onClick = { viewModel.openLibraryItem(item) }) { Text("阅读") }
-                    if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
-                        Button(onClick = { viewModel.redownloadLibraryItem(item) }) {
-                            Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
-                        }
+                    Text(
+                        "进度 ${item.lastPage + 1} / ${item.pages}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "上次阅读 ${formatTime(item.lastReadTime)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (tags.isNotEmpty()) {
+                        Text(
+                            tags.take(3).joinToString(" · ") +
+                                if (tags.size > 3) " +${tags.size - 3}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Text(
+                            "无标签缓存",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
-                    Button(onClick = { viewModel.removeLibraryItem(item) }) { Text("移出库") }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { viewModel.openLibraryItem(item) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("阅读", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
+                    Button(
+                        onClick = { viewModel.redownloadLibraryItem(item) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { viewModel.removeLibraryItem(item) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    Text("移出库", maxLines = 1)
                 }
             }
         }
