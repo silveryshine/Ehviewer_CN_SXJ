@@ -50,9 +50,14 @@ fun main() {
             visible = visible,
             state = windowState,
             title = "EhViewer Desktop",
+            undecorated = true,
         ) {
             CompositionLocalProvider(LocalWindowState provides windowState) {
-                App()
+                App(
+                    windowScope = this,
+                    windowState = windowState,
+                    onCloseRequest = { visible = false },
+                )
             }
         }
     }

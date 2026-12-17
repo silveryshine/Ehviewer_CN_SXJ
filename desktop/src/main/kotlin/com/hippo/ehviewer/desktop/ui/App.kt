@@ -2,6 +2,8 @@ package com.hippo.ehviewer.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,14 +25,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,16 +43,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.WindowScope
+import androidx.compose.ui.window.WindowState
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 import org.jsoup.Jsoup
 
 @Composable
-fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
+fun App(
+    viewModel: MainViewModel = remember { MainViewModel() },
+    windowScope: WindowScope? = null,
+    windowState: WindowState? = null,
+    onCloseRequest: (() -> Unit)? = null,
+) {
     var query by remember { mutableStateOf("") }
     var showTagSelector by remember { mutableStateOf(false) }
 
@@ -59,11 +71,22 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
         }
     }
 
-    MaterialTheme(colorScheme = if (viewModel.darkTheme) darkColorScheme() else lightColorScheme()) {
+    EhViewerTheme(darkTheme = viewModel.darkTheme) {
         Surface(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                if (windowScope != null && windowState != null && onCloseRequest != null) {
+                    AppTitleBar(
+                        darkTheme = viewModel.darkTheme,
+                        windowScope = windowScope,
+                        windowState = windowState,
+                        onCloseRequest = onCloseRequest,
+                    )
+                }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
                 Sidebar(
                     route = viewModel.route,
+                    darkTheme = viewModel.darkTheme,
+                    onToggleTheme = { viewModel.updateDarkTheme(!viewModel.darkTheme) },
                     onHome = viewModel::loadHome,
                     onPopular = viewModel::loadPopular,
                     onFavorites = viewModel::loadFavorites,
@@ -93,6 +116,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         is Route.Reader -> ReaderPane(viewModel)
                     }
                 }
+                }
             }
             ArchiveDownloadDialog(viewModel)
             FavoriteDialog(viewModel)
@@ -117,6 +141,8 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
 @Composable
 private fun Sidebar(
     route: Route,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
     onHome: () -> Unit,
     onPopular: () -> Unit,
     onFavorites: () -> Unit,
@@ -128,47 +154,86 @@ private fun Sidebar(
 ) {
     Column(
         Modifier
-            .width(190.dp)
+            .width(220.dp)
             .fillMaxHeight()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(vertical = 12.dp),
+            .background(MaterialTheme.colorScheme.surface),
     ) {
-        Text(
-            "EhViewer",
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-        SidebarItem("首页", route == Route.List, onHome)
-        SidebarItem("热门", route == Route.Popular, onPopular)
-        SidebarItem("收藏", route == Route.Favorites, onFavorites)
-        SidebarItem("订阅", route == Route.Watched, onWatched)
-        SidebarItem("历史", route == Route.History, onHistory)
-        SidebarItem("下载", route == Route.Downloads, onDownloads)
-        SidebarItem("本地库", route == Route.Library, onLibrary)
-        SidebarItem("设置", route == Route.Settings, onSettings)
-        Spacer(Modifier.weight(1f))
-        Text(
-            "Phase 3 · 只读浏览",
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .background(Brush.verticalGradient(listOf(EhTeal, EhTealDark)))
+                .padding(16.dp),
+            contentAlignment = Alignment.BottomStart,
+        ) {
+            Column {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .background(Color.White.copy(alpha = 0.18f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("E", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("EhViewer", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                Text("CN SXJ", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            SidebarItem("首页", "⌂", route == Route.List, onHome)
+            SidebarItem("热门", "✦", route == Route.Popular, onPopular)
+            SidebarItem("收藏", "♥", route == Route.Favorites, onFavorites)
+            SidebarItem("订阅", "◉", route == Route.Watched, onWatched)
+            SidebarItem("历史", "↺", route == Route.History, onHistory)
+            SidebarItem("下载", "↓", route == Route.Downloads, onDownloads)
+            SidebarItem("本地库", "▤", route == Route.Library, onLibrary)
+            SidebarItem("设置", "⚙", route == Route.Settings, onSettings)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "v0.2.0",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onToggleTheme) {
+                Text(if (darkTheme) "浅色" else "深色")
+            }
+        }
     }
 }
 
 @Composable
-private fun SidebarItem(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun SidebarItem(label: String, icon: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = RoundedCornerShape(50),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clickable(onClick = onClick),
     ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        )
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                icon,
+                modifier = Modifier.width(24.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
     }
 }
 
@@ -182,22 +247,39 @@ private fun TopBar(
     onAdvanced: () -> Unit,
     onTagSelector: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
     ) {
-        TagSearchField(
-            viewModel = viewModel,
-            value = query,
-            onValueChange = onQueryChange,
-            label = "搜索 / 标签 / 上传者",
-            modifier = Modifier.weight(1f),
-        )
-        Button(onClick = onSearch) { Text("搜索") }
-        Button(onClick = onAdvanced) { Text("高级") }
-        Button(onClick = onTagSelector) { Text("标签") }
-        Button(onClick = onRefresh) { Text("刷新") }
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "EhViewer",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(4.dp))
+                TagSearchField(
+                    viewModel = viewModel,
+                    value = query,
+                    onValueChange = onQueryChange,
+                    label = "搜索 / 标签 / 上传者",
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(24.dp),
+                )
+                Button(onClick = onSearch) { Text("搜索") }
+                TextButton(onClick = onAdvanced) { Text("高级") }
+                TextButton(onClick = onTagSelector) { Text("标签") }
+                TextButton(onClick = onRefresh) { Text("刷新") }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        }
     }
 }
 
@@ -296,25 +378,44 @@ private fun GalleryListPane(viewModel: MainViewModel) {
 
 @Composable
 fun GalleryCard(info: GalleryInfo, onManage: (() -> Unit)? = null, onClick: () -> Unit) {
-    Card(Modifier.clickable(onClick = onClick)) {
+    ElevatedCard(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
+    ) {
         Column {
-            Thumbnail(
-                info.thumb,
-                Modifier.fillMaxWidth().height(170.dp),
-            )
+            Box {
+                Thumbnail(
+                    info.thumb,
+                    Modifier.fillMaxWidth().height(170.dp),
+                )
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(4.dp),
+                ) {
+                    Text(
+                        "${info.pages} 页",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Text(
                 info.title ?: "(untitled)",
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
             Text(
-                "${info.pages} 页 · ${info.uploader ?: "unknown"}",
+                info.uploader ?: "unknown",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
             )
             if (onManage != null) {
                 TextButton(onClick = onManage) { Text("收藏管理") }

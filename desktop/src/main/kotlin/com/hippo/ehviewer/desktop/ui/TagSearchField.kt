@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ fun TagSearchField(
     onValueChange: (String) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(12.dp),
 ) {
     var expanded by remember { mutableStateOf(false) }
     var fieldWidthPx by remember { mutableStateOf(0) }
@@ -65,6 +68,7 @@ fun TagSearchField(
             },
             singleLine = true,
             label = { Text(label) },
+            shape = shape,
             modifier = Modifier.fillMaxWidth(),
         )
         if (expanded && suggestions.isNotEmpty()) {
