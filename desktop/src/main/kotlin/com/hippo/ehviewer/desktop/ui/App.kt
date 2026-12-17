@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -205,6 +206,25 @@ private fun GalleryListPane(viewModel: MainViewModel) {
                 Button(onClick = viewModel::loadFavorites) { Text("云端收藏") }
                 Button(onClick = viewModel::loadLocalFavorites) { Text("本地收藏") }
             }
+            val favState = viewModel.favoritesState
+            if (!favState.isLocal && favState.categories.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(onClick = { viewModel.loadFavoritesCategory(-1) }) {
+                        Text(if (favState.selected == -1) "● 全部" else "全部")
+                    }
+                    favState.categories.forEachIndexed { index, name ->
+                        TextButton(onClick = { viewModel.loadFavoritesCategory(index) }) {
+                            Text(
+                                (if (favState.selected == index) "● " else "") +
+                                    "$name (${favState.counts.getOrElse(index) { 0 }})",
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (viewModel.route == Route.History) {
             Row(
@@ -243,7 +263,13 @@ private fun GalleryListPane(viewModel: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(state.items, key = { it.gid }) { info ->
-                    GalleryCard(info) { viewModel.openDetail(info) }
+                    val manage: (() -> Unit)? =
+                        if (viewModel.route == Route.Favorites && !viewModel.favoritesState.isLocal) {
+                            { viewModel.openFavoriteDialog(info, true) }
+                        } else {
+                            null
+                        }
+                    GalleryCard(info, onManage = manage) { viewModel.openDetail(info) }
                 }
                 if (state.nextHref != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -262,7 +288,7 @@ private fun GalleryListPane(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun GalleryCard(info: GalleryInfo, onClick: () -> Unit) {
+private fun GalleryCard(info: GalleryInfo, onManage: (() -> Unit)? = null, onClick: () -> Unit) {
     Card(Modifier.clickable(onClick = onClick)) {
         Column {
             Thumbnail(
@@ -283,6 +309,9 @@ private fun GalleryCard(info: GalleryInfo, onClick: () -> Unit) {
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
             )
+            if (onManage != null) {
+                TextButton(onClick = onManage) { Text("收藏管理") }
+            }
         }
     }
 }
@@ -317,7 +346,7 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { viewModel.openFavoriteDialog(detail) },
+                        onClick = { viewModel.openFavoriteDialog(detail, detail.isFavorited) },
                         enabled = detail.isFavorited || CoreSettings.isLogin(),
                     ) { Text(if (detail.isFavorited) "收藏夹" else "收藏") }
                     Button(onClick = { viewModel.toggleLocalFavorite(detail) }) {

@@ -28,8 +28,7 @@ fun FavoriteDialog(viewModel: MainViewModel) {
     var expanded by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = viewModel::closeFavoriteDialog,
-        title = { Text(if (state.favorited) "编辑收藏" else "加入收藏") },
-        text = {
+        title = { Text(if (state.favorited) "编辑收藏" else "加入收藏") },        text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.loading) {
                     CircularProgressIndicator()

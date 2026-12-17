@@ -98,8 +98,15 @@ data class DetailUiState(
     val revision: Int = 0,
 )
 
+data class FavoritesUiState(
+    val categories: List<String> = emptyList(),
+    val counts: List<Int> = emptyList(),
+    val selected: Int = -1,
+    val isLocal: Boolean = false,
+)
+
 data class FavoriteDialogState(
-    val detail: GalleryDetail,
+    val detail: GalleryInfo,
     val categories: List<String>,
     val selectedSlot: Int,
     val note: String,
@@ -236,6 +243,9 @@ class MainViewModel {
         private set
 
     var favoriteDialog by mutableStateOf<FavoriteDialogState?>(null)
+        private set
+
+    var favoritesState by mutableStateOf(FavoritesUiState())
         private set
 
     var searchDialogOpen by mutableStateOf(false)
@@ -520,6 +530,7 @@ class MainViewModel {
 
     fun loadFavorites() {
         route = Route.Favorites
+        favoritesState = FavoritesUiState(selected = -1, isLocal = false)
         logger.info("favorites requested")
         if (!CoreSettings.isLogin()) {
             listState = ListUiState(title = "收藏（云端）", error = "未登录：请先写入 Cookie")
@@ -528,8 +539,17 @@ class MainViewModel {
         loadFavoritesUrl(EhUrl.getFavoritesUrl(), append = false)
     }
 
+    fun loadFavoritesCategory(category: Int) {
+        route = Route.Favorites
+        favoritesState = favoritesState.copy(selected = category, isLocal = false)
+        val base = EhUrl.getFavoritesUrl()
+        val url = if (category in 0..9) "$base?favcat=$category" else base
+        loadFavoritesUrl(url, append = false)
+    }
+
     fun loadLocalFavorites() {
         route = Route.Favorites
+        favoritesState = FavoritesUiState(isLocal = true)
         scope.launch {
             val items = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.localFavorites().getAll().map { it as GalleryInfo }
@@ -604,7 +624,10 @@ class MainViewModel {
         openFavoriteDialog(detail)
     }
 
-    fun openFavoriteDialog(detail: GalleryDetail) {
+    fun openFavoriteDialog(
+        detail: GalleryInfo,
+        favorited: Boolean = detail.favoriteSlot in 0..9 || !detail.favoriteName.isNullOrBlank(),
+    ) {
         if (!CoreSettings.isLogin()) {
             detailState = detailState?.copy(actionMessage = "请先在设置中登录")
             return
@@ -616,7 +639,7 @@ class MainViewModel {
             selectedSlot = detail.favoriteSlot.takeIf { it in 0..9 } ?: 0,
             note = "",
             loading = true,
-            favorited = detail.isFavorited,
+            favorited = favorited,
         )
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -658,39 +681,46 @@ class MainViewModel {
 
     fun saveFavorite() {
         val dialog = favoriteDialog ?: return
-        val detail = dialog.detail
+        val info = dialog.detail
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     EhEngine.addFavorites(
                         null,
                         DesktopBootstrap.get().http().client(),
-                        detail.gid,
-                        detail.token,
+                        info.gid,
+                        info.token,
                         dialog.selectedSlot,
                         dialog.note,
                     )
-                    EhEngine.getGalleryDetail(
-                        null,
-                        DesktopBootstrap.get().http().client(),
-                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token),
-                    )
+                    runCatching {
+                        EhEngine.getGalleryDetail(
+                            null,
+                            DesktopBootstrap.get().http().client(),
+                            EhUrl.getGalleryDetailUrl(info.gid, info.token),
+                        )
+                    }.getOrNull()
                 }
             }
             withContext(Dispatchers.Swing) {
                 result.fold(
                     onSuccess = { fresh ->
-                        detailState = detailState?.copy(
-                            detail = fresh,
-                            revision = (detailState?.revision ?: 0) + 1,
-                            actionMessage = "收藏已保存",
-                        )
+                        if (fresh != null && detailState?.detail?.gid == info.gid) {
+                            detailState = detailState?.copy(
+                                detail = fresh,
+                                revision = (detailState?.revision ?: 0) + 1,
+                                actionMessage = "收藏已保存",
+                            )
+                        }
                         favoriteDialog = null
+                        refreshFavoritesAfterChange()
                     },
                     onFailure = { error ->
-                        detailState = detailState?.copy(
-                            actionMessage = "收藏失败：${error.message ?: error.javaClass.simpleName}",
-                        )
+                        if (detailState?.detail?.gid == info.gid) {
+                            detailState = detailState?.copy(
+                                actionMessage = "收藏失败：${error.message ?: error.javaClass.simpleName}",
+                            )
+                        }
                     },
                 )
             }
@@ -699,42 +729,55 @@ class MainViewModel {
 
     fun removeFavorite() {
         val dialog = favoriteDialog ?: return
-        val detail = dialog.detail
+        val info = dialog.detail
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     EhEngine.addFavorites(
                         null,
                         DesktopBootstrap.get().http().client(),
-                        detail.gid,
-                        detail.token,
+                        info.gid,
+                        info.token,
                         -1,
                         "",
                     )
-                    EhEngine.getGalleryDetail(
-                        null,
-                        DesktopBootstrap.get().http().client(),
-                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token),
-                    )
+                    runCatching {
+                        EhEngine.getGalleryDetail(
+                            null,
+                            DesktopBootstrap.get().http().client(),
+                            EhUrl.getGalleryDetailUrl(info.gid, info.token),
+                        )
+                    }.getOrNull()
                 }
             }
             withContext(Dispatchers.Swing) {
                 result.fold(
                     onSuccess = { fresh ->
-                        detailState = detailState?.copy(
-                            detail = fresh,
-                            revision = (detailState?.revision ?: 0) + 1,
-                            actionMessage = "已取消收藏",
-                        )
+                        if (fresh != null && detailState?.detail?.gid == info.gid) {
+                            detailState = detailState?.copy(
+                                detail = fresh,
+                                revision = (detailState?.revision ?: 0) + 1,
+                                actionMessage = "已取消收藏",
+                            )
+                        }
                         favoriteDialog = null
+                        refreshFavoritesAfterChange()
                     },
                     onFailure = { error ->
-                        detailState = detailState?.copy(
-                            actionMessage = "取消收藏失败：${error.message ?: error.javaClass.simpleName}",
-                        )
+                        if (detailState?.detail?.gid == info.gid) {
+                            detailState = detailState?.copy(
+                                actionMessage = "取消收藏失败：${error.message ?: error.javaClass.simpleName}",
+                            )
+                        }
                     },
                 )
             }
+        }
+    }
+
+    private fun refreshFavoritesAfterChange() {
+        if (route == Route.Favorites && !favoritesState.isLocal) {
+            loadFavoritesCategory(favoritesState.selected)
         }
     }
 
@@ -2262,6 +2305,20 @@ class MainViewModel {
                 logger.info("favorites loaded: items={}, pages={}, next={}",
                     result.galleryInfoList?.size ?: 0, result.pages, result.nextHref != null)
                 withContext(Dispatchers.Swing) {
+                    val cats = result.catArray?.toList().orEmpty()
+                    val counts = result.countArray?.toList().orEmpty()
+                    result.galleryInfoList?.forEach { gi ->
+                        if (gi.favoriteSlot in 0..9 && gi.favoriteName == null && cats.size > gi.favoriteSlot) {
+                            gi.favoriteName = cats[gi.favoriteSlot]
+                        }
+                    }
+                    if (!append && cats.isNotEmpty()) {
+                        favoritesState = favoritesState.copy(
+                            categories = cats,
+                            counts = counts,
+                            isLocal = false,
+                        )
+                    }
                     val merged = if (append) listState.items + result.galleryInfoList else result.galleryInfoList
                     listState = listState.copy(
                         loading = false,
