@@ -67,6 +67,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                     onHome = viewModel::loadHome,
                     onPopular = viewModel::loadPopular,
                     onFavorites = viewModel::loadFavorites,
+                    onWatched = viewModel::loadWatched,
                     onHistory = viewModel::loadHistory,
                     onDownloads = viewModel::loadDownloads,
                     onLibrary = viewModel::loadLibrary,
@@ -86,6 +87,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
                         Route.Downloads -> DownloadsPane(viewModel)
                         Route.Library -> LibraryPane(viewModel)
+                        Route.Watched -> WatchedPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
                         is Route.Reader -> ReaderPane(viewModel)
@@ -118,6 +120,7 @@ private fun Sidebar(
     onHome: () -> Unit,
     onPopular: () -> Unit,
     onFavorites: () -> Unit,
+    onWatched: () -> Unit,
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
     onLibrary: () -> Unit,
@@ -138,6 +141,7 @@ private fun Sidebar(
         SidebarItem("首页", route == Route.List, onHome)
         SidebarItem("热门", route == Route.Popular, onPopular)
         SidebarItem("收藏", route == Route.Favorites, onFavorites)
+        SidebarItem("订阅", route == Route.Watched, onWatched)
         SidebarItem("历史", route == Route.History, onHistory)
         SidebarItem("下载", route == Route.Downloads, onDownloads)
         SidebarItem("本地库", route == Route.Library, onLibrary)
@@ -291,7 +295,7 @@ private fun GalleryListPane(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun GalleryCard(info: GalleryInfo, onManage: (() -> Unit)? = null, onClick: () -> Unit) {
+fun GalleryCard(info: GalleryInfo, onManage: (() -> Unit)? = null, onClick: () -> Unit) {
     Card(Modifier.clickable(onClick = onClick)) {
         Column {
             Thumbnail(

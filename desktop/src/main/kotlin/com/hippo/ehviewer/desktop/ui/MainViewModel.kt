@@ -21,6 +21,9 @@ import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.data.Tag
+import com.hippo.ehviewer.client.data.userTag.TagPushParam
+import com.hippo.ehviewer.client.data.userTag.UserTag
+import com.hippo.ehviewer.client.data.userTag.UserTagList
 import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.client.exception.Image509Exception
@@ -82,6 +85,7 @@ sealed interface Route {
     data object History : Route
     data object Downloads : Route
     data object Library : Route
+    data object Watched : Route
     data object Settings : Route
     data class Detail(val info: GalleryInfo) : Route
     data class Reader(val info: GalleryInfo, val backRoute: Route) : Route
@@ -151,6 +155,14 @@ data class CommentEditorState(
     val detail: GalleryDetail,
     val commentId: Long,
     val text: String,
+)
+
+data class WatchedUiState(
+    val loading: Boolean = false,
+    val tags: List<UserTag> = emptyList(),
+    val galleries: List<GalleryInfo> = emptyList(),
+    val nextHref: String? = null,
+    val error: String? = null,
 )
 
 internal fun searchAdvanceFlags(params: AdvancedSearchParams): Int {
@@ -308,6 +320,12 @@ class MainViewModel {
     var commentEditor by mutableStateOf<CommentEditorState?>(null)
         private set
 
+    var watchedState by mutableStateOf(WatchedUiState())
+        private set
+
+    var watchedMessage by mutableStateOf<String?>(null)
+        private set
+
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
         private set
 
@@ -381,6 +399,7 @@ class MainViewModel {
             "settings" -> route = Route.Settings
             "search" -> openSearchDialog()
             "favorites" -> loadFavorites()
+            "watched" -> loadWatched()
             "local-favorites" -> loadLocalFavorites()
             "history" -> loadHistory()
             "downloads" -> loadDownloads()
@@ -603,6 +622,136 @@ class MainViewModel {
             withContext(Dispatchers.Swing) {
                 listState = ListUiState(title = "收藏（本地）", items = items)
             }
+        }
+    }
+
+    fun loadWatched() {
+        route = Route.Watched
+        if (!CoreSettings.isLogin()) {
+            watchedState = WatchedUiState(error = "未登录：请先在设置中登录")
+            return
+        }
+        watchedState = WatchedUiState(loading = true)
+        scope.launch { loadWatchedData(append = false) }
+    }
+
+    fun loadMoreWatched() {
+        if (watchedState.nextHref == null || watchedState.loading) return
+        watchedState = watchedState.copy(loading = true)
+        scope.launch { loadWatchedData(append = true) }
+    }
+
+    private suspend fun loadWatchedData(append: Boolean) {
+        val url = if (append) {
+            watchedState.nextHref ?: return
+        } else {
+            ListUrlBuilder().apply { mode = ListUrlBuilder.MODE_SUBSCRIPTION }.build()
+        }
+        val tagsResult = if (append) {
+            null
+        } else {
+            runCatching {
+                request<UserTagList?>(EhClient.METHOD_GET_WATCHED, EhUrl.getMyTag())
+            }
+        }
+        val listResult = runCatching {
+            request<GalleryListParser.Result>(EhClient.METHOD_GET_GALLERY_LIST, url, 0)
+        }
+        withContext(Dispatchers.Swing) {
+            val result = listResult.getOrNull()
+            logger.info(
+                "watched loaded: tags={}, galleries={}, next={}, error={}",
+                tagsResult?.getOrNull()?.userTags?.size ?: 0,
+                result?.galleryInfoList?.size ?: 0,
+                result?.nextHref != null,
+                listResult.exceptionOrNull()?.message,
+            )
+            watchedState = watchedState.copy(
+                loading = false,
+                tags = if (append) watchedState.tags else (tagsResult?.getOrNull()?.userTags ?: emptyList()),
+                galleries = if (append) {
+                    watchedState.galleries + (result?.galleryInfoList ?: emptyList())
+                } else {
+                    result?.galleryInfoList ?: emptyList()
+                },
+                nextHref = result?.nextHref?.takeIf { it.isNotBlank() },
+                error = listResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
+            )
+        }
+    }
+
+    fun addWatchedTag(name: String, watched: Boolean, hidden: Boolean) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            watchedMessage = "标签名不能为空"
+            return
+        }
+        if (!CoreSettings.isLogin()) {
+            watchedMessage = "请先登录"
+            return
+        }
+        val param = TagPushParam().apply {
+            tagNameNew = clean
+            tagWatchNew = if (watched) "on" else null
+            tagHiddenNew = if (hidden) "on" else null
+            tagWeightNew = 10
+            userTagTarget = 0
+        }
+        scope.launch {
+            val result = runCatching {
+                request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
+            }
+            watchedMessage = result.fold(
+                onSuccess = { "已添加标签：$clean" },
+                onFailure = { "添加失败：${it.message}" },
+            )
+            loadWatched()
+        }
+    }
+
+    fun updateWatchedTag(tag: UserTag, watched: Boolean, hidden: Boolean) {
+        if (!CoreSettings.isLogin()) {
+            watchedMessage = "请先登录"
+            return
+        }
+        val param = TagPushParam().apply {
+            tagNameNew = tag.tagName
+            tagWatchNew = if (watched) "on" else null
+            tagHiddenNew = if (hidden) "on" else null
+            tagColorNew = tag.color
+            tagWeightNew = tag.tagWeight
+            userTagTarget = 0
+        }
+        scope.launch {
+            val result = runCatching {
+                request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
+            }
+            watchedMessage = result.fold(
+                onSuccess = { "已更新标签：${tag.tagName}" },
+                onFailure = { "更新失败：${it.message}" },
+            )
+            loadWatched()
+        }
+    }
+
+    fun deleteWatchedTag(tag: UserTag) {
+        if (!CoreSettings.isLogin()) {
+            watchedMessage = "请先登录"
+            return
+        }
+        scope.launch {
+            val result = runCatching {
+                request<UserTagList?>(
+                    EhClient.METHOD_DELETE_WATCHED,
+                    EhUrl.getMyTag(),
+                    tag,
+                )
+            }
+            watchedMessage = result.fold(
+                onSuccess = { "已删除标签：${tag.tagName}" },
+                onFailure = { "删除失败：${it.message}" },
+            )
+            loadWatched()
         }
     }
 
