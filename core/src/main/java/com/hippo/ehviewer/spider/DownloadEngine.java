@@ -123,6 +123,25 @@ public final class DownloadEngine implements AutoCloseable {
         return enqueue((GalleryInfo) detail, label);
     }
 
+    /** 修改已有任务的下载标签；label=null 表示默认标签。 */
+    public boolean setLabel(long gid, String label) {
+        Task task = mTasks.get(gid);
+        if (task != null) {
+            task.info.label = label;
+            persist(task);
+            notifyChanged();
+            return true;
+        }
+        DownloadInfo info = mRepositories.downloads().get(gid);
+        if (info == null) {
+            return false;
+        }
+        info.label = label;
+        mRepositories.downloads().upsert(info);
+        notifyChanged();
+        return true;
+    }
+
     public void resumePending() {
         List<DownloadInfo> pending = new ArrayList<>();
         for (DownloadInfo info : mRepositories.downloads().getAll()) {

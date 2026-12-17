@@ -94,6 +94,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
             ArchiveDownloadDialog(viewModel)
             FavoriteDialog(viewModel)
             SearchDialog(viewModel)
+            DownloadLabelPickerDialog(viewModel)
             if (showTagSelector) {
                 TagSelectorDialog(
                     viewModel = viewModel,

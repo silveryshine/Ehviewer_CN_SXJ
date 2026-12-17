@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.desktop.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -46,14 +47,20 @@ fun LibraryPane(viewModel: MainViewModel) {
     val state = viewModel.libraryState
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(LibrarySort.LAST_READ) }
+    var labelFilter by remember { mutableStateOf("全部") }
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val labelOptions = remember(viewModel.downloadLabels) {
+        (listOf("全部", "默认") + viewModel.downloadLabels).distinct()
+    }
 
-    val items = remember(state.items, state.tags, query, sort) {
+    val items = remember(state.items, state.tags, query, sort, labelFilter, viewModel.downloadLabels) {
         val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         state.items
             .filter { item ->
-                if (tokens.isEmpty()) {
+                val label = item.label ?: "默认"
+                val labelMatches = labelFilter == "全部" || label == labelFilter
+                val textMatches = if (tokens.isEmpty()) {
                     true
                 } else {
                     val tags = state.tags[item.gid].orEmpty()
@@ -62,6 +69,7 @@ fun LibraryPane(viewModel: MainViewModel) {
                             tags.any { it.lowercase().contains(token) }
                     }
                 }
+                labelMatches && textMatches
             }
             .sortedWith(
                 when (sort) {
@@ -105,6 +113,7 @@ fun LibraryPane(viewModel: MainViewModel) {
             FilterDropdown("排序", LibrarySort.entries.map { it.label }, sort.label) { value ->
                 sort = LibrarySort.entries.first { it.label == value }
             }
+            FilterDropdown("下载标签", labelOptions, labelFilter) { labelFilter = it }
         }
         state.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
@@ -122,6 +131,10 @@ fun LibraryPane(viewModel: MainViewModel) {
                 Text("已选 ${selected.size} 项", style = MaterialTheme.typography.bodySmall)
                 Button(onClick = { selected = items.map { it.gid }.toSet() }) { Text("全选") }
                 Button(onClick = { selected = emptySet() }) { Text("清空") }
+                Button(
+                    enabled = chosen.isNotEmpty(),
+                    onClick = { viewModel.requestLibraryLabel(chosen) },
+                ) { Text("批量设标签") }
                 Button(
                     enabled = chosen.isNotEmpty(),
                     onClick = { viewModel.redownloadLibraryItemsReverse(chosen) },
@@ -159,6 +172,7 @@ fun LibraryPane(viewModel: MainViewModel) {
                         onSelect = { checked ->
                             selected = if (checked) selected + item.gid else selected - item.gid
                         },
+                        onLabel = { viewModel.requestLibraryLabel(listOf(item)) },
                     )
                 }
             }
@@ -174,6 +188,7 @@ private fun LibraryCard(
     selectionMode: Boolean,
     selected: Boolean,
     onSelect: (Boolean) -> Unit,
+    onLabel: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column {
@@ -206,6 +221,12 @@ private fun LibraryCard(
                     Text(
                         "上次阅读 ${formatTime(item.lastReadTime)}",
                         style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "下载标签：${item.label ?: "默认"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable(onClick = onLabel),
                     )
                     if (tags.isNotEmpty()) {
                         Text(

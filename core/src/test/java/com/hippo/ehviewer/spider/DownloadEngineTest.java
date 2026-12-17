@@ -100,6 +100,28 @@ public class DownloadEngineTest {
         }
     }
 
+    @Test
+    public void setLabelUpdatesWaitingTask() throws Exception {
+        GalleryInfo first = gallery(11L, "first");
+        GalleryInfo second = gallery(12L, "second");
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1);
+        try {
+            engine.enqueue(first, "default");
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(second, "default");
+            assertTrue(engine.setLabel(12L, "画师A"));
+            assertEquals("画师A", downloads.get(12L).label);
+            assertTrue(engine.setLabel(12L, null));
+            assertEquals(null, downloads.get(12L).label);
+        } finally {
+            fetcher.release.countDown();
+            engine.close();
+        }
+    }
+
     private static GalleryInfo gallery(long gid, String title) {
         GalleryInfo info = new GalleryInfo();
         info.gid = gid;

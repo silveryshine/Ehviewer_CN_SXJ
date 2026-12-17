@@ -29,6 +29,7 @@ import com.hippo.ehviewer.core.util.Pair
 import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.core.search.AdvanceSearch
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.DownloadLabel
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LibraryItem
@@ -61,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.nio.file.Files
+import java.util.ArrayList
 import java.util.Locale
 import java.util.zip.ZipInputStream
 import java.io.FileOutputStream
@@ -126,6 +128,21 @@ data class AdvancedSearchParams(
     val searchTitle: Boolean = true,
     val searchTags: Boolean = true,
     val searchDesc: Boolean = false,
+)
+
+enum class LabelPickerKind {
+    DOWNLOAD,
+    TASK,
+    LIBRARY,
+}
+
+data class LabelPickerRequest(
+    val kind: LabelPickerKind,
+    val info: GalleryInfo? = null,
+    val gid: Long? = null,
+    val items: List<LibraryItem> = emptyList(),
+    val currentLabel: String? = null,
+    val mixed: Boolean = false,
 )
 
 internal fun searchAdvanceFlags(params: AdvancedSearchParams): Int {
@@ -274,6 +291,12 @@ class MainViewModel {
     var downloadLabels by mutableStateOf<List<String>>(emptyList())
         private set
 
+    var labelPickerRequest by mutableStateOf<LabelPickerRequest?>(null)
+        private set
+
+    var downloadLabelMessage by mutableStateOf<String?>(null)
+        private set
+
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
         private set
 
@@ -337,6 +360,12 @@ class MainViewModel {
             }
         }
         scope.launch { loadTagDatabaseInternal(false) }
+        scope.launch {
+            val labels = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
+            }
+            withContext(Dispatchers.Swing) { downloadLabels = labels }
+        }
         when (System.getenv("EHV_START_ROUTE")?.lowercase()) {
             "settings" -> route = Route.Settings
             "search" -> openSearchDialog()
@@ -1359,6 +1388,8 @@ class MainViewModel {
             imageMode = if (origin) DownloadInfo.IMAGE_MODE_ORIGIN else DownloadInfo.IMAGE_MODE_NORMAL
         }
         DesktopBootstrap.get().repositories.downloads().upsert(info)
+        DesktopBootstrap.get().repositories.downloads()
+            .upsertLabel(DownloadLabel("Archiver", System.currentTimeMillis()))
     }
 
     private fun formatBytes(bytes: Long): String {
@@ -1942,7 +1973,8 @@ class MainViewModel {
                     }
                 }
                 val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
-                list to tags
+                val labels = repos.downloads().getLabels().mapNotNull { it.label }
+                Triple(list, tags, labels)
             }
             withContext(Dispatchers.Swing) {
                 libraryState = libraryState.copy(
@@ -1951,6 +1983,7 @@ class MainViewModel {
                     tags = loaded.second,
                     error = null,
                 )
+                downloadLabels = loaded.third
             }
         }
     }
@@ -2179,13 +2212,219 @@ class MainViewModel {
     }
 
     fun download(info: GalleryInfo) {
+        requestDownloadLabel(info)
+    }
+
+    fun requestDownloadLabel(info: GalleryInfo) {
+        downloadLabelMessage = null
+        labelPickerRequest = LabelPickerRequest(
+            kind = LabelPickerKind.DOWNLOAD,
+            info = info,
+            currentLabel = null,
+        )
+    }
+
+    fun requestTaskLabel(info: DownloadInfo) {
+        downloadLabelMessage = null
+        labelPickerRequest = LabelPickerRequest(
+            kind = LabelPickerKind.TASK,
+            gid = info.gid,
+            currentLabel = info.label,
+        )
+    }
+
+    fun requestLibraryLabel(items: List<LibraryItem>) {
+        if (items.isEmpty()) return
+        val distinct = items.map { it.label }.distinct()
+        downloadLabelMessage = null
+        labelPickerRequest = LabelPickerRequest(
+            kind = LabelPickerKind.LIBRARY,
+            items = items,
+            currentLabel = distinct.singleOrNull(),
+            mixed = distinct.size > 1,
+        )
+    }
+
+    fun closeLabelPicker() {
+        labelPickerRequest = null
+        downloadLabelMessage = null
+    }
+
+    fun confirmLabelPicker(label: String?) {
+        val request = labelPickerRequest ?: return
+        labelPickerRequest = null
+        when (request.kind) {
+            LabelPickerKind.DOWNLOAD -> request.info?.let { enqueueDownloadWithLabel(it, label) }
+            LabelPickerKind.TASK -> request.gid?.let { setDownloadLabel(it, label) }
+            LabelPickerKind.LIBRARY -> setLibraryItemsLabel(request.items, label)
+        }
+    }
+
+    private fun ensureDownloadLabel(label: String?) {
+        val clean = label?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val repos = DesktopBootstrap.get().repositories
+        if (repos.downloads().getLabels().none { it.label == clean }) {
+            repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
+        }
+    }
+
+    private fun enqueueDownloadWithLabel(info: GalleryInfo, label: String?) {
+        val clean = label?.trim()?.takeIf { it.isNotEmpty() }
         scope.launch {
             withContext(Dispatchers.IO) {
-                engine().enqueue(info, null)
+                ensureDownloadLabel(clean)
+                engine().enqueue(info, clean)
             }
-            logger.info("download enqueued: gid={}", info.gid)
+            logger.info("download enqueued: gid={} label={}", info.gid, clean)
+            downloadLabelMessage = "已加入下载：${clean ?: "默认"}"
             refreshDownloads()
         }
+    }
+
+    fun setDownloadLabel(gid: Long, label: String?) {
+        val clean = label?.trim()?.takeIf { it.isNotEmpty() }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                ensureDownloadLabel(clean)
+                engine().setLabel(gid, clean)
+                val item = DesktopBootstrap.get().repositories.library().get(gid)
+                if (item != null) {
+                    item.label = clean
+                    DesktopBootstrap.get().repositories.library().upsert(item)
+                }
+            }
+            downloadLabelMessage = "标签已更新：${clean ?: "默认"}"
+            refreshAfterLabelChange()
+        }
+    }
+
+    fun setLibraryItemsLabel(items: List<LibraryItem>, label: String?) {
+        if (items.isEmpty()) return
+        val clean = label?.trim()?.takeIf { it.isNotEmpty() }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                ensureDownloadLabel(clean)
+                val platform = DesktopBootstrap.get()
+                val engine = engine()
+                for (item in items) {
+                    item.label = clean
+                    platform.repositories.library().upsert(item)
+                    engine.setLabel(item.gid, clean)
+                }
+            }
+            downloadLabelMessage = "已更新 ${items.size} 项标签：${clean ?: "默认"}"
+            refreshAfterLabelChange()
+        }
+    }
+
+    fun createDownloadLabel(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            downloadLabelMessage = "标签名不能为空"
+            return
+        }
+        if (clean.length > 64) {
+            downloadLabelMessage = "标签名不能超过 64 个字符"
+            return
+        }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val repos = DesktopBootstrap.get().repositories
+                if (repos.downloads().getLabels().any { it.label == clean }) {
+                    false
+                } else {
+                    repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
+                    true
+                }
+            }
+            downloadLabelMessage = if (ok) "已新建标签：$clean" else "标签已存在：$clean"
+            refreshDownloads()
+            if (route == Route.Library) loadLibrary()
+        }
+    }
+
+    fun renameDownloadLabel(oldLabel: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            downloadLabelMessage = "标签名不能为空"
+            return
+        }
+        if (clean.length > 64) {
+            downloadLabelMessage = "标签名不能超过 64 个字符"
+            return
+        }
+        if (clean == oldLabel) return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val platform = DesktopBootstrap.get()
+                    val repos = platform.repositories
+                    if (repos.downloads().getLabels().any { it.label == clean }) {
+                        throw IllegalStateException("标签已存在：$clean")
+                    }
+                    val changedGids = ArrayList<Long>()
+                    for (info in repos.downloads().getAll()) {
+                        if (info.label == oldLabel) {
+                            info.label = clean
+                            repos.downloads().upsert(info)
+                            changedGids.add(info.gid)
+                        }
+                    }
+                    for (item in repos.library().getAll()) {
+                        if (item.label == oldLabel) {
+                            item.label = clean
+                            repos.library().upsert(item)
+                        }
+                    }
+                    repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
+                    repos.downloads().deleteLabel(oldLabel)
+                    for (gid in changedGids) {
+                        engine().setLabel(gid, clean)
+                    }
+                }
+            }
+            downloadLabelMessage = result.fold(
+                onSuccess = { "标签已重命名：$oldLabel → $clean" },
+                onFailure = { "重命名失败：${it.message}" },
+            )
+            refreshDownloads()
+            if (route == Route.Library) loadLibrary()
+        }
+    }
+
+    fun deleteDownloadLabel(label: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val repos = platform.repositories
+                val changedGids = ArrayList<Long>()
+                for (info in repos.downloads().getAll()) {
+                    if (info.label == label) {
+                        info.label = null
+                        repos.downloads().upsert(info)
+                        changedGids.add(info.gid)
+                    }
+                }
+                for (item in repos.library().getAll()) {
+                    if (item.label == label) {
+                        item.label = null
+                        repos.library().upsert(item)
+                    }
+                }
+                repos.downloads().deleteLabel(label)
+                for (gid in changedGids) {
+                    engine().setLabel(gid, null)
+                }
+            }
+            downloadLabelMessage = "已删除标签：$label（条目回到默认）"
+            refreshDownloads()
+            if (route == Route.Library) loadLibrary()
+        }
+    }
+
+    private fun refreshAfterLabelChange() {
+        refreshDownloads()
+        if (route == Route.Library) loadLibrary()
     }
 
     fun pauseDownload(gid: Long) {

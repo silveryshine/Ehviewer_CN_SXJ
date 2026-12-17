@@ -58,17 +58,18 @@ fun DownloadsPane(viewModel: MainViewModel) {
     var labelFilter by remember { mutableStateOf("全部") }
     var sortMode by remember { mutableStateOf(SortMode.TIME) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showLabelManager by remember { mutableStateOf(false) }
     var redownloadTarget by remember { mutableStateOf<RedownloadTarget?>(null) }
 
     val labelOptions = remember(state.items, viewModel.downloadLabels) {
-        (listOf("全部", "default") + viewModel.downloadLabels).distinct()
+        (listOf("全部", "默认") + viewModel.downloadLabels).distinct()
     }
     val filtered = remember(state.items, query, labelFilter, sortMode) {
         state.items
             .filter { info ->
                 val title = info.title.orEmpty()
                 val matchesQuery = query.isBlank() || title.contains(query, ignoreCase = true)
-                val label = info.label ?: "default"
+                val label = info.label ?: "默认"
                 val matchesLabel = labelFilter == "全部" || label == labelFilter
                 matchesQuery && matchesLabel
             }
@@ -124,6 +125,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
         ) {
             Button(onClick = viewModel::pauseAllDownloads) { Text("全部暂停") }
             Button(onClick = viewModel::resumeAllDownloads) { Text("全部继续") }
+            Button(onClick = { showLabelManager = true }) { Text("管理标签") }
         }
 
         Text(
@@ -207,6 +209,10 @@ fun DownloadsPane(viewModel: MainViewModel) {
                     TextButton(onClick = { redownloadTarget = null }) { Text("取消") }
                 },
             )
+        }
+
+        if (showLabelManager) {
+            DownloadLabelManagerDialog(viewModel) { showLabelManager = false }
         }
     }
 }
@@ -309,6 +315,7 @@ private fun DownloadRow(
                 }
             }
             Spacer(Modifier.width(10.dp))
+            TextButton(onClick = { viewModel.requestTaskLabel(info) }) { Text("标签") }
             Button(onClick = { viewModel.openDownloadFolder(info) }) { Text("目录") }
             Spacer(Modifier.width(6.dp))
             when (info.state) {
