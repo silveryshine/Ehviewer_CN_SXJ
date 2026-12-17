@@ -10,6 +10,8 @@ import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.dao.DownloadInfo;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -107,6 +109,7 @@ public final class DownloadEngine implements AutoCloseable {
         download.downloaded = 0;
         download.remaining = download.total;
         download.speed = 0;
+        download.queueOrder = mQueue.size();
         mRepositories.downloads().upsert(download);
 
         Task task = new Task(download, originImage);
@@ -121,15 +124,82 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public void resumePending() {
+        List<DownloadInfo> pending = new ArrayList<>();
         for (DownloadInfo info : mRepositories.downloads().getAll()) {
             if (info.state == DownloadInfo.STATE_WAIT || info.state == DownloadInfo.STATE_DOWNLOAD) {
-                info.state = DownloadInfo.STATE_WAIT;
-                mRepositories.downloads().upsert(info);
-                mTasks.put(info.gid, new Task(info, isOriginTask(info)));
-                mQueue.offer(info.gid);
+                pending.add(info);
+            }
+        }
+        pending.sort(Comparator
+                .comparingInt((DownloadInfo info) -> info.queueOrder)
+                .thenComparingLong(info -> info.time));
+        int order = 0;
+        for (DownloadInfo info : pending) {
+            info.state = DownloadInfo.STATE_WAIT;
+            info.queueOrder = order++;
+            mRepositories.downloads().upsert(info);
+            mTasks.put(info.gid, new Task(info, isOriginTask(info)));
+            mQueue.offer(info.gid);
+        }
+        notifyChanged();
+    }
+
+    public List<Long> getQueueOrder() {
+        synchronized (mQueue) {
+            return new ArrayList<>(mQueue);
+        }
+    }
+
+    public boolean moveUp(long gid) {
+        synchronized (mQueue) {
+            int index = new ArrayList<>(mQueue).indexOf(gid);
+            return index > 0 && moveToIndex(gid, index - 1);
+        }
+    }
+
+    public boolean moveDown(long gid) {
+        synchronized (mQueue) {
+            List<Long> list = new ArrayList<>(mQueue);
+            int index = list.indexOf(gid);
+            return index >= 0 && index < list.size() - 1 && moveToIndex(gid, index + 1);
+        }
+    }
+
+    public boolean moveToTop(long gid) {
+        return moveToIndex(gid, 0);
+    }
+
+    public boolean moveToBottom(long gid) {
+        synchronized (mQueue) {
+            return moveToIndex(gid, mQueue.size() - 1);
+        }
+    }
+
+    private boolean moveToIndex(long gid, int target) {
+        synchronized (mQueue) {
+            List<Long> list = new ArrayList<>(mQueue);
+            int old = list.indexOf(gid);
+            if (old < 0) {
+                return false;
+            }
+            int destination = Math.max(0, Math.min(list.size() - 1, target));
+            if (destination == old) {
+                return false;
+            }
+            list.remove(old);
+            list.add(destination, gid);
+            mQueue.clear();
+            mQueue.addAll(list);
+            for (int i = 0; i < list.size(); i++) {
+                Task task = mTasks.get(list.get(i));
+                if (task != null) {
+                    task.info.queueOrder = i;
+                    mRepositories.downloads().upsert(task.info);
+                }
             }
         }
         notifyChanged();
+        return true;
     }
 
     public void pause(long gid) {

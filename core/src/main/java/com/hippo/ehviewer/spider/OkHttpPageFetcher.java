@@ -8,7 +8,9 @@ import com.hippo.ehviewer.client.parser.GalleryMultiPageViewerParser;
 import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
 import com.hippo.ehviewer.client.parser.GalleryPageParser;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 
 import okhttp3.OkHttpClient;
@@ -51,7 +53,19 @@ public final class OkHttpPageFetcher implements PageFetcher {
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IOException("HTTP " + response.code() + " for " + imageUrl);
             }
-            return response.body().bytes();
+            try (InputStream input = response.body().byteStream();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[16 * 1024];
+                while (true) {
+                    int read = input.read(buffer);
+                    if (read < 0) {
+                        break;
+                    }
+                    DownloadRateLimiter.acquire(read);
+                    output.write(buffer, 0, read);
+                }
+                return output.toByteArray();
+            }
         }
     }
 

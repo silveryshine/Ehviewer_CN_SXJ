@@ -16,6 +16,7 @@ public final class CoreSettings {
     public static final String KEY_SAVE_PARSE_ERROR_BODY = "save_parse_error_body";
     public static final String KEY_DARK_THEME = "dark_theme";
     public static final String KEY_DOWNLOAD_ORIGIN_IMAGE = "download_origin_image";
+    public static final String KEY_DOWNLOAD_SPEED_LIMIT = "download_speed_limit";
 
     private static final boolean DEFAULT_FIX_THUMB_URL = false;
     private static final boolean DEFAULT_SHOW_TAG_TRANSLATIONS = true;
@@ -34,6 +35,7 @@ public final class CoreSettings {
     private static volatile boolean saveParseErrorBody = false;
     private static volatile boolean darkTheme = false;
     private static volatile boolean downloadOriginImage = true;
+    private static volatile long downloadSpeedLimit = 0L;
     private static volatile EventPaneListener eventPaneListener;
 
     public interface EventPaneListener {
@@ -61,8 +63,7 @@ public final class CoreSettings {
         }
     }
 
-    public static boolean getShowTagTranslations() {
-        KeyValueStore s = store;
+    public static boolean getShowTagTranslations() {        KeyValueStore s = store;
         return s == null ? showTagTranslations
                 : s.getBoolean(KEY_SHOW_TAG_TRANSLATIONS, DEFAULT_SHOW_TAG_TRANSLATIONS);
     }
@@ -181,6 +182,22 @@ public final class CoreSettings {
             s.putBoolean(KEY_DOWNLOAD_ORIGIN_IMAGE, value);
         } else {
             downloadOriginImage = value;
+        }
+    }
+
+    /** 全局下载限速，单位字节/秒；0 表示不限速。 */
+    public static long getDownloadSpeedLimit() {
+        KeyValueStore s = store;
+        return s == null ? downloadSpeedLimit : s.getLong(KEY_DOWNLOAD_SPEED_LIMIT, 0L);
+    }
+
+    public static void setDownloadSpeedLimit(long bytesPerSecond) {
+        long value = Math.max(0L, bytesPerSecond);
+        KeyValueStore s = store;
+        if (s != null) {
+            s.putLong(KEY_DOWNLOAD_SPEED_LIMIT, value);
+        } else {
+            downloadSpeedLimit = value;
         }
     }
 }

@@ -32,6 +32,8 @@ public class DownloadInfo extends GalleryInfo {
     public int downloaded;
     public int total;
     public long fileSize = -1;
+    /** 等待队列中的顺序，越小越先下载。 */
+    public int queueOrder;
 
     public DownloadInfo() {
     }

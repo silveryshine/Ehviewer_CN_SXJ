@@ -29,6 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -67,6 +69,60 @@ public class DownloadEngineTest {
         assertEquals(2, state.finished);
         assertEquals(0, state.remaining);
         assertTrue(fetcher.imageCalls.size() >= 2);
+    }
+
+    @Test
+    public void reordersWaitingQueue() throws Exception {
+        GalleryInfo first = gallery(1L, "first");
+        GalleryInfo second = gallery(2L, "second");
+        GalleryInfo third = gallery(3L, "third");
+
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1);
+        try {
+            engine.enqueue(first, "test");
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(second, "test");
+            engine.enqueue(third, "test");
+
+            assertEquals(List.of(2L, 3L), engine.getQueueOrder());
+            assertTrue(engine.moveToTop(3L));
+            assertEquals(List.of(3L, 2L), engine.getQueueOrder());
+            assertTrue(engine.moveDown(3L));
+            assertEquals(List.of(2L, 3L), engine.getQueueOrder());
+            assertTrue(engine.moveToBottom(2L));
+            assertEquals(List.of(3L, 2L), engine.getQueueOrder());
+        } finally {
+            fetcher.release.countDown();
+            engine.close();
+        }
+    }
+
+    private static GalleryInfo gallery(long gid, String title) {
+        GalleryInfo info = new GalleryInfo();
+        info.gid = gid;
+        info.token = "token" + gid;
+        info.title = title;
+        info.pages = 1;
+        return info;
+    }
+
+    private static class BlockingFetcher extends FakeFetcher {
+        final CountDownLatch started = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public byte[] fetchImage(String imageUrl, String referer) {
+            started.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return super.fetchImage(imageUrl, referer);
+        }
     }
 
     private static byte[] jpeg() {

@@ -71,6 +71,9 @@ fun SettingsPane(viewModel: MainViewModel) {
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
+    var speedLimitKbps by remember {
+        mutableStateOf((CoreSettings.getDownloadSpeedLimit() / 1024L).toInt())
+    }
 
     LaunchedEffect(Unit) {
         org.slf4j.LoggerFactory.getLogger("EhViewer.UI").info("settings opened")
@@ -146,6 +149,22 @@ fun SettingsPane(viewModel: MainViewModel) {
                     if (downloadOriginImage) "优先原图，体积较大" else "使用 1280px Normal 档",
                     style = MaterialTheme.typography.bodySmall,
                 )
+            }
+            Text(
+                "全局下载限速（页面图片与归档共用）",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (option in listOf(0, 128, 256, 512, 1024, 2048)) {
+                    FilterChip(
+                        selected = speedLimitKbps == option,
+                        onClick = {
+                            speedLimitKbps = option
+                            CoreSettings.setDownloadSpeedLimit(option * 1024L)
+                        },
+                        label = { Text(if (option == 0) "不限" else "${option}KB/s") },
+                    )
+                }
             }
         }
 

@@ -163,6 +163,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
                         info,
                         viewModel,
                         viewModel.downloadResolutions[info.gid],
+                        viewModel.downloadQueueOrder.indexOf(info.gid).takeIf { it >= 0 },
                     ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
                 }
             }
@@ -248,6 +249,7 @@ private fun DownloadRow(
     info: DownloadInfo,
     viewModel: MainViewModel,
     resolution: String?,
+    queuePosition: Int?,
     onRedownload: (DownloadInfo, Boolean) -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -292,6 +294,18 @@ private fun DownloadRow(
                 }
                 if (info.time > 0) {
                     Text(formatTime(info.time), style = MaterialTheme.typography.labelSmall)
+                }
+                if (info.state == DownloadInfo.STATE_WAIT && queuePosition != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("队列 #${queuePosition + 1}", style = MaterialTheme.typography.labelSmall)
+                        Button(onClick = { viewModel.moveDownloadTop(info.gid) }) { Text("置顶") }
+                        Button(onClick = { viewModel.moveDownloadUp(info.gid) }) { Text("上移") }
+                        Button(onClick = { viewModel.moveDownloadDown(info.gid) }) { Text("下移") }
+                        Button(onClick = { viewModel.moveDownloadBottom(info.gid) }) { Text("置底") }
+                    }
                 }
             }
             Spacer(Modifier.width(10.dp))

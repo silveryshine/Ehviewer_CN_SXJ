@@ -44,6 +44,7 @@ import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.spider.DownloadEngine
+import com.hippo.ehviewer.spider.DownloadRateLimiter
 import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderInfo
 import com.hippo.ehviewer.spider.SpiderQueen
@@ -272,6 +273,9 @@ class MainViewModel {
         private set
 
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
+
+    var downloadQueueOrder by mutableStateOf<List<Long>>(emptyList())
         private set
 
     var archiveUi by mutableStateOf<ArchiveUiState?>(null)
@@ -1171,6 +1175,7 @@ class MainViewModel {
                             }
                             val read = input.read(buffer)
                             if (read < 0) break
+                            DownloadRateLimiter.acquire(read)
                             output.write(buffer, 0, read)
                             copied += read
                             task.downloadedBytes = copied
@@ -2079,11 +2084,13 @@ class MainViewModel {
             val labels = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
             }
+            val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
             val resolutions = resolveResolutions(items)
             logger.info("downloads loaded: {} items", items.size)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
                 downloadLabels = labels
+                downloadQueueOrder = queue
                 downloadResolutions = resolutions
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
@@ -2100,10 +2107,12 @@ class MainViewModel {
             val labels = withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
             }
+            val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
             val resolutions = resolveResolutions(items)
             withContext(Dispatchers.Swing) {
                 downloadsState = DownloadsUiState(loading = false, items = items)
                 downloadLabels = labels
+                downloadQueueOrder = queue
                 downloadResolutions = resolutions
                 currentDetailGid?.let { gid ->
                     detailDownload = items.firstOrNull { it.gid == gid }
@@ -2127,6 +2136,21 @@ class MainViewModel {
             withContext(Dispatchers.IO) {
                 engine().pause(gid)
             }
+            refreshDownloads()
+        }
+    }
+
+    fun moveDownloadUp(gid: Long) = reorderDownload { engine().moveUp(gid) }
+
+    fun moveDownloadDown(gid: Long) = reorderDownload { engine().moveDown(gid) }
+
+    fun moveDownloadTop(gid: Long) = reorderDownload { engine().moveToTop(gid) }
+
+    fun moveDownloadBottom(gid: Long) = reorderDownload { engine().moveToBottom(gid) }
+
+    private fun reorderDownload(block: () -> Boolean) {
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching(block) }
             refreshDownloads()
         }
     }
