@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +43,11 @@ private enum class LibrarySort(val label: String) {
     TITLE("标题"),
 }
 
+private data class RemoveLibraryRequest(
+    val items: List<LibraryItem>,
+    val defaultDeleteFiles: Boolean,
+)
+
 @Composable
 fun LibraryPane(viewModel: MainViewModel) {
     val state = viewModel.libraryState
@@ -50,6 +56,7 @@ fun LibraryPane(viewModel: MainViewModel) {
     var labelFilter by remember { mutableStateOf("全部") }
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var removeRequest by remember { mutableStateOf<RemoveLibraryRequest?>(null) }
     val labelOptions = remember(viewModel.downloadLabels) {
         (listOf("全部", "默认") + viewModel.downloadLabels).distinct()
     }
@@ -141,10 +148,12 @@ fun LibraryPane(viewModel: MainViewModel) {
                 ) { Text("批量反向重下") }
                 Button(
                     enabled = chosen.isNotEmpty(),
+                    onClick = { removeRequest = RemoveLibraryRequest(chosen, defaultDeleteFiles = true) },
+                ) { Text("批量删除文件") }
+                Button(
+                    enabled = chosen.isNotEmpty(),
                     onClick = {
-                        viewModel.removeLibraryItems(chosen)
-                        selected = emptySet()
-                        selectionMode = false
+                        removeRequest = RemoveLibraryRequest(chosen, defaultDeleteFiles = false)
                     },
                 ) { Text("批量移出库") }
             }
@@ -173,10 +182,50 @@ fun LibraryPane(viewModel: MainViewModel) {
                             selected = if (checked) selected + item.gid else selected - item.gid
                         },
                         onLabel = { viewModel.requestLibraryLabel(listOf(item)) },
+                        onRemove = { removeRequest = RemoveLibraryRequest(listOf(item), false) },
                     )
                 }
             }
         }
+    }
+
+    removeRequest?.let { request ->
+        var deleteFiles by remember(request) { mutableStateOf(request.defaultDeleteFiles) }
+        AlertDialog(
+            onDismissRequest = { removeRequest = null },
+            title = { Text(if (deleteFiles) "删除文件" else "移出本地库") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("将处理 ${request.items.size} 项条目")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = deleteFiles,
+                            onCheckedChange = { deleteFiles = it },
+                        )
+                        Text("同时删除磁盘文件")
+                    }
+                    Text(
+                        if (deleteFiles) {
+                            "文件会被永久删除，不可恢复。归档条目会删除原归档文件。"
+                        } else {
+                            "只移除本地库记录，保留磁盘文件。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.removeLibraryItems(request.items, deleteFiles)
+                    removeRequest = null
+                    selected = emptySet()
+                    selectionMode = false
+                }) { Text(if (deleteFiles) "删除" else "移出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeRequest = null }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -189,6 +238,7 @@ private fun LibraryCard(
     selected: Boolean,
     onSelect: (Boolean) -> Unit,
     onLabel: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column {
@@ -270,7 +320,7 @@ private fun LibraryCard(
                     }
                 }
                 TextButton(
-                    onClick = { viewModel.removeLibraryItem(item) },
+                    onClick = onRemove,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
                     Text("移出库", maxLines = 1)

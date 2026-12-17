@@ -2441,24 +2441,69 @@ class MainViewModel {
         }
     }
 
-    fun removeLibraryItem(item: LibraryItem) {
-        removeLibraryItems(listOf(item))
+    fun removeLibraryItem(item: LibraryItem, deleteFiles: Boolean = false) {
+        removeLibraryItems(listOf(item), deleteFiles)
     }
 
-    fun removeLibraryItems(items: List<LibraryItem>) {
+    fun removeLibraryItems(items: List<LibraryItem>, deleteFiles: Boolean = false) {
         if (items.isEmpty()) return
         scope.launch {
-            withContext(Dispatchers.IO) {
-                val library = DesktopBootstrap.get().repositories.library()
+            val result = withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val library = platform.repositories.library()
                 val engine = engine()
-                items.forEach {
-                    library.delete(it.gid)
-                    engine.delete(it.gid)
+                var removed = 0
+                val failed = ArrayList<String>()
+                for (item in items) {
+                    if (deleteFiles && !deleteLibraryFiles(item)) {
+                        failed.add(item.title ?: item.gid.toString())
+                        continue
+                    }
+                    library.delete(item.gid)
+                    engine.delete(item.gid)
+                    removed++
                 }
+                removed to failed
             }
-            libraryState = libraryState.copy(message = "已移出库：${items.size} 项（文件保留）")
+            libraryState = libraryState.copy(
+                message = buildString {
+                    append(if (deleteFiles) "已删除文件并移出库：" else "已移出库：")
+                    append(result.first)
+                    append(" 项")
+                    if (result.second.isNotEmpty()) {
+                        append("，失败 ${result.second.size} 项：")
+                        append(result.second.take(3).joinToString("、"))
+                    }
+                    if (!deleteFiles) append("（文件保留）")
+                },
+            )
             loadLibrary()
         }
+    }
+
+    private fun deleteLibraryFiles(item: LibraryItem): Boolean {
+        val platform = DesktopBootstrap.get()
+        if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
+            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
+                ?: item.sourcePath?.let { platform.storage().downloadDir().child(it) }
+            if (dir == null || !dir.exists()) return true
+            return deleteStorageTree(dir)
+        }
+        val path = item.sourcePath ?: return true
+        return runCatching {
+            Files.deleteIfExists(java.nio.file.Paths.get(path))
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun deleteStorageTree(ref: StorageRef): Boolean {
+        if (!ref.exists()) return true
+        if (ref.isDirectory()) {
+            ref.children()?.forEach { child ->
+                if (!deleteStorageTree(child)) return false
+            }
+        }
+        return ref.delete()
     }
 
     fun redownloadLibraryItem(item: LibraryItem) {
