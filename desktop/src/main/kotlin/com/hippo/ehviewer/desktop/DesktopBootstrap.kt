@@ -36,6 +36,14 @@ object DesktopBootstrap {
         Files.createDirectories(configRoot)
         Files.createDirectories(downloadRoot)
 
+        val logDir = configRoot.resolve("logs")
+        Files.createDirectories(logDir)
+        val logFile = logDir.resolve("ehviewer.log")
+        System.setProperty("org.slf4j.simpleLogger.logFile", logFile.toString())
+        System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "info")
+        System.setProperty("org.slf4j.simpleLogger.showDateTime", "true")
+        System.setProperty("org.slf4j.simpleLogger.dateTimeFormat", "yyyy-MM-dd HH:mm:ss")
+
         val created = DesktopPlatform(configRoot, downloadRoot)
         CoreSettings.init(created.settings())
         CoreRepositories.init(created.repositories())

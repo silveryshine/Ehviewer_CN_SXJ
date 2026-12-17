@@ -27,13 +27,72 @@ compose.desktop {
     application {
         mainClass = 'com.hippo.ehviewer.desktop.MainKt'
         nativeDistributions {
-            targetFormats(TargetFormat.Msi)
+            if (project.hasProperty('withMsi')) {
+                targetFormats(TargetFormat.AppImage, TargetFormat.Msi)
+            } else {
+                targetFormats(TargetFormat.AppImage)
+            }
+            modules("java.instrument", "java.sql", "jdk.unsupported")
             packageName = 'EhViewer'
-            packageVersion = '0.1.0'
+            packageVersion = '0.2.0'
             description = 'EhViewer desktop'
             vendor = 'personal-use'
         }
     }
+}
+
+def packageVersion = '0.2.0'
+def portableName = "EhViewer-${packageVersion}-windows-x64"
+def appImageDir = layout.buildDirectory.dir('compose/binaries/main/app/EhViewer')
+def distributionsDir = layout.buildDirectory.dir('distributions')
+
+// 便携 app-image 不依赖 WiX；Compose 插件在 Windows 上仍会校验 wixToolsetDir 输入。
+def prepareWixPlaceholder = tasks.register('prepareWixPlaceholder') {
+    def wixDir = rootProject.layout.buildDirectory.dir('wix311')
+    outputs.dir(wixDir)
+    doLast {
+        wixDir.get().asFile.mkdirs()
+    }
+}
+if (!project.hasProperty('withMsi')) {
+    tasks.matching { it.name == 'downloadWix' || it.name == 'unzipWix' }.configureEach {
+        enabled = false
+    }
+}
+tasks.matching { it.name == 'createDistributableImpl' }.configureEach {
+    dependsOn prepareWixPlaceholder
+}
+
+tasks.register('packagePortable', Zip) {
+    group = 'distribution'
+    description = 'Create portable Windows x64 zip from app-image'
+    dependsOn 'createDistributable'
+
+    archiveFileName = "${portableName}.zip"
+    destinationDirectory = distributionsDir
+
+    from(appImageDir) {
+        into(portableName)
+    }
+    from(rootProject.file('WINDOWS_RELEASE.md')) {
+        into(portableName)
+    }
+    doLast {
+        def zipFile = distributionsDir.get().file("${portableName}.zip").asFile
+        if (zipFile.exists()) {
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+                .digest(zipFile.bytes)
+            def checksum = digest.collect { String.format('%02x', it & 0xff) }.join()
+            new File(zipFile.parentFile, zipFile.name + '.sha256')
+                .text = "${checksum}  ${zipFile.name}\n"
+        }
+    }
+}
+
+tasks.register('packageRelease') {
+    group = 'distribution'
+    description = 'Validate tests and build the portable release zip'
+    dependsOn 'test', ':core:test', 'packagePortable'
 }
 
 // Phase 0 spike: 用真实 core 代码走通“Cookie/匿名 → 列表 → 详情 → 图片”。

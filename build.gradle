@@ -52,3 +52,12 @@ plugins {
 tasks.register('clean', Delete) {
     delete rootProject.buildDir
 }
+
+// Windows 便携 app-image 不依赖 WiX；仅显式 -PwithMsi 时才启用 MSI 相关下载/展开。
+if (!gradle.startParameter.projectProperties.containsKey('withMsi')) {
+    tasks.configureEach {
+        if (name == 'downloadWix' || name == 'unzipWix') {
+            enabled = false
+        }
+    }
+}

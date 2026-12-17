@@ -36,6 +36,8 @@ import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.BlackList
 import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.desktop.DesktopBootstrap
+import com.hippo.ehviewer.desktop.UpdateChecker
+import com.hippo.ehviewer.desktop.UpdateInfo
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
@@ -74,6 +76,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var speedLimitKbps by remember {
         mutableStateOf((CoreSettings.getDownloadSpeedLimit() / 1024L).toInt())
     }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
         org.slf4j.LoggerFactory.getLogger("EhViewer.UI").info("settings opened")
@@ -426,6 +429,13 @@ fun SettingsPane(viewModel: MainViewModel) {
                     runCatching { Desktop.getDesktop().open(platform.configDirectory.toFile()) }
                         .onFailure { message = "打开目录失败：${it.message}" }
                 }) { Text("打开数据目录") }
+                Button(onClick = {
+                    runCatching {
+                        val logDir = platform.configDirectory.resolve("logs")
+                        java.nio.file.Files.createDirectories(logDir)
+                        Desktop.getDesktop().open(logDir.toFile())
+                    }.onFailure { message = "打开日志目录失败：${it.message}" }
+                }) { Text("打开日志目录") }
             }
         }
 
@@ -508,8 +518,44 @@ fun SettingsPane(viewModel: MainViewModel) {
         }
 
         SettingsSection("关于") {
-            Text("EhViewer Desktop · Phase 3", style = MaterialTheme.typography.bodySmall)
+            Text("EhViewer Desktop · ${UpdateChecker.CURRENT_VERSION}", style = MaterialTheme.typography.bodySmall)
             Text("数据目录：${platform.configDirectory}", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = {
+                    scope.launch {
+                        message = "正在检查更新…"
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { UpdateChecker.check(platform.http().client()) }
+                        }
+                        result.fold(
+                            onSuccess = { info ->
+                                updateInfo = info
+                                message = if (info == null) {
+                                    "当前已是最新版本 ${UpdateChecker.CURRENT_VERSION}"
+                                } else {
+                                    "发现新版本 ${info.version}"
+                                }
+                            },
+                            onFailure = { message = "检查更新失败：${it.message}" },
+                        )
+                    }
+                }) { Text("检查更新") }
+                updateInfo?.let { info ->
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = {
+                        runCatching { Desktop.getDesktop().browse(java.net.URI(info.url)) }
+                            .onFailure { message = "打开发布页失败：${it.message}" }
+                    }) { Text("打开发布页") }
+                }
+            }
+            updateInfo?.let { info ->
+                if (info.notes.isNotBlank()) {
+                    Text(
+                        info.notes.take(500),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
 
         message?.let {
