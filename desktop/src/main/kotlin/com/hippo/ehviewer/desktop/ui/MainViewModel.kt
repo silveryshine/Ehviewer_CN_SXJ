@@ -29,6 +29,7 @@ import com.hippo.ehviewer.core.util.Pair
 import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.core.search.AdvanceSearch
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
@@ -162,6 +163,7 @@ data class LibraryUiState(
     val items: List<LibraryItem> = emptyList(),
     val error: String? = null,
     val message: String? = null,
+    val tags: Map<Long, List<String>> = emptyMap(),
 )
 
 data class ReaderPage(val index: Int, val file: StorageRef?, val archiveEntry: String? = null)
@@ -604,6 +606,7 @@ class MainViewModel {
             }.onSuccess { detail ->
                 logger.info("gallery detail loaded: gid={}, title={}, pages={}", detail.gid, detail.title, detail.pages)
                 recordHistory(detail)
+                recordGalleryTags(detail)
                 withContext(Dispatchers.Swing) {
                     detailState = DetailUiState(loading = false, detail = detail)
                 }
@@ -1921,7 +1924,7 @@ class MainViewModel {
         libraryState = libraryState.copy(loading = true, error = null)
         scope.launch {
             val repos = DesktopBootstrap.get().repositories
-            val items = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 syncFinishedDownloadsToLibrary(repos)
                 val list = repos.library().getAll()
                 for (item in list) {
@@ -1938,10 +1941,64 @@ class MainViewModel {
                         repos.library().upsert(item)
                     }
                 }
-                list
+                val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
+                list to tags
             }
             withContext(Dispatchers.Swing) {
-                libraryState = libraryState.copy(loading = false, items = items, error = null)
+                libraryState = libraryState.copy(
+                    loading = false,
+                    items = loaded.first,
+                    tags = loaded.second,
+                    error = null,
+                )
+            }
+        }
+    }
+
+    fun refreshLibraryTags() {
+        scope.launch {
+            withContext(Dispatchers.Swing) {
+                libraryState = libraryState.copy(message = "正在补全画廊标签…")
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val repos = DesktopBootstrap.get().repositories
+                    val client = DesktopBootstrap.get().http().client()
+                    for (item in repos.library().getAll()) {
+                        if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD || item.token.isNullOrEmpty()) {
+                            continue
+                        }
+                        if (repos.tagCache().get(item.gid) != null) {
+                            continue
+                        }
+                        val detail = runCatching {
+                            EhEngine.getGalleryDetail(
+                                null,
+                                client,
+                                EhUrl.getGalleryDetailUrl(item.gid, item.token),
+                            )
+                        }.getOrNull() ?: continue
+                        if (detail.tags != null) {
+                            repos.tagCache().put(GalleryTags.fromGroups(item.gid, detail.tags))
+                        }
+                    }
+                    repos.tagCache().getAll().associate { it.gid to it.toTagList() }
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { tags ->
+                        libraryState = libraryState.copy(
+                            tags = tags,
+                            message = "画廊标签补全完成：${tags.size} 条",
+                        )
+                    },
+                    onFailure = { error ->
+                        libraryState = libraryState.copy(
+                            message = "标签补全失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
             }
         }
     }
@@ -2303,6 +2360,16 @@ class MainViewModel {
                     time = System.currentTimeMillis()
                 }
                 DesktopBootstrap.get().repositories.history().upsert(history)
+            }
+        }
+    }
+
+    private fun recordGalleryTags(detail: GalleryDetail) {
+        if (detail.tags == null) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.tagCache()
+                    .put(GalleryTags.fromGroups(detail.gid, detail.tags))
             }
         }
     }

@@ -18,7 +18,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,9 +47,20 @@ fun LibraryPane(viewModel: MainViewModel) {
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    val items = remember(state.items, query, sort) {
+    val items = remember(state.items, state.tags, query, sort) {
+        val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         state.items
-            .filter { it.title?.contains(query, ignoreCase = true) == true || query.isBlank() }
+            .filter { item ->
+                if (tokens.isEmpty()) {
+                    true
+                } else {
+                    val tags = state.tags[item.gid].orEmpty()
+                    tokens.all { token ->
+                        item.title?.lowercase()?.contains(token) == true ||
+                            tags.any { it.lowercase().contains(token) }
+                    }
+                }
+            }
             .sortedWith(
                 when (sort) {
                     LibrarySort.LAST_READ -> compareByDescending { it.lastReadTime }
@@ -67,6 +77,8 @@ fun LibraryPane(viewModel: MainViewModel) {
         ) {
             Text("本地库 · ${state.items.size}", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
+            Button(onClick = viewModel::refreshLibraryTags) { Text("补全标签") }
+            Spacer(Modifier.width(8.dp))
             Button(onClick = {
                 selectionMode = !selectionMode
                 if (!selectionMode) selected = emptySet()
@@ -81,11 +93,11 @@ fun LibraryPane(viewModel: MainViewModel) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            TagSearchField(
+                viewModel = viewModel,
                 value = query,
                 onValueChange = { query = it },
-                singleLine = true,
-                label = { Text("搜索标题") },
+                label = "搜索标题 / 标签（空格 AND）",
                 modifier = Modifier.weight(1f),
             )
             FilterDropdown("排序", LibrarySort.entries.map { it.label }, sort.label) { value ->
@@ -138,6 +150,7 @@ fun LibraryPane(viewModel: MainViewModel) {
                 items(items, key = { it.gid }) { item ->
                     LibraryCard(
                         item = item,
+                        tags = state.tags[item.gid].orEmpty(),
                         viewModel = viewModel,
                         selectionMode = selectionMode,
                         selected = item.gid in selected,
@@ -154,6 +167,7 @@ fun LibraryPane(viewModel: MainViewModel) {
 @Composable
 private fun LibraryCard(
     item: LibraryItem,
+    tags: List<String>,
     viewModel: MainViewModel,
     selectionMode: Boolean,
     selected: Boolean,
@@ -190,6 +204,20 @@ private fun LibraryCard(
                     "上次阅读 ${formatTime(item.lastReadTime)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (tags.isNotEmpty()) {
+                    Text(
+                        tags.take(3).joinToString(" · ") +
+                            if (tags.size > 3) " +${tags.size - 3}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        "无标签缓存",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = { viewModel.openLibraryItem(item) }) { Text("阅读") }
