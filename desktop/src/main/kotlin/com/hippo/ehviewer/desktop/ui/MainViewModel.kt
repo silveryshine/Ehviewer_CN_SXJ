@@ -15,6 +15,8 @@ import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhTagDatabase
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.ArchiverData
+import com.hippo.ehviewer.client.data.GalleryComment
+import com.hippo.ehviewer.client.data.GalleryCommentList
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
@@ -143,6 +145,12 @@ data class LabelPickerRequest(
     val items: List<LibraryItem> = emptyList(),
     val currentLabel: String? = null,
     val mixed: Boolean = false,
+)
+
+data class CommentEditorState(
+    val detail: GalleryDetail,
+    val commentId: Long,
+    val text: String,
 )
 
 internal fun searchAdvanceFlags(params: AdvancedSearchParams): Int {
@@ -295,6 +303,9 @@ class MainViewModel {
         private set
 
     var downloadLabelMessage by mutableStateOf<String?>(null)
+        private set
+
+    var commentEditor by mutableStateOf<CommentEditorState?>(null)
         private set
 
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
@@ -853,6 +864,190 @@ class MainViewModel {
                     onFailure = { error ->
                         detailState = detailState?.copy(
                             actionMessage = "发表评论失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun startEditComment(detail: GalleryDetail, comment: GalleryComment) {
+        if (!CoreSettings.isLogin()) {
+            detailState = detailState?.copy(actionMessage = "请先登录后编辑评论")
+            return
+        }
+        if (detail.apiUid < 0 || detail.apiKey.isNullOrEmpty()) {
+            detailState = detailState?.copy(actionMessage = "缺少 API 密钥，无法编辑评论")
+            return
+        }
+        detailState = detailState?.copy(actionMessage = "正在读取评论…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.getEditComment(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        detail.apiUid,
+                        detail.apiKey,
+                        detail.gid,
+                        detail.token,
+                        comment.id,
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { edit ->
+                        commentEditor = CommentEditorState(detail, edit.id, edit.comment)
+                        detailState = detailState?.copy(actionMessage = null)
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "读取评论失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun updateCommentEditor(text: String) {
+        commentEditor = commentEditor?.copy(text = text)
+    }
+
+    fun closeCommentEditor() {
+        commentEditor = null
+    }
+
+    fun saveCommentEditor() {
+        val editor = commentEditor ?: return
+        val text = editor.text.trim()
+        if (text.isEmpty()) {
+            detailState = detailState?.copy(actionMessage = "评论不能为空")
+            return
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.commentGallery(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(editor.detail.gid, editor.detail.token),
+                        text,
+                        editor.commentId.toString(),
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { comments ->
+                        editor.detail.comments = comments
+                        detailState = detailState?.copy(
+                            detail = editor.detail,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = "评论已编辑",
+                        )
+                        commentEditor = null
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "编辑评论失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun voteComment(detail: GalleryDetail, comment: GalleryComment, vote: Int) {
+        if (!CoreSettings.isLogin()) {
+            detailState = detailState?.copy(actionMessage = "请先登录后投票")
+            return
+        }
+        if (detail.apiUid < 0 || detail.apiKey.isNullOrEmpty()) {
+            detailState = detailState?.copy(actionMessage = "缺少 API 密钥，无法投票")
+            return
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.voteComment(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        detail.apiUid,
+                        detail.apiKey,
+                        detail.gid,
+                        detail.token,
+                        comment.id,
+                        vote,
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { voted ->
+                        comment.score = voted.score
+                        if (vote > 0) {
+                            comment.voteUpEd = voted.vote != 0
+                            comment.voteDownEd = false
+                        } else {
+                            comment.voteDownEd = voted.vote != 0
+                            comment.voteUpEd = false
+                        }
+                        detailState = detailState?.copy(
+                            detail = detail,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = if (voted.vote != 0) "投票成功" else "已取消投票",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "投票失败：${error.message ?: error.javaClass.simpleName}",
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    fun removeCommentLocal(detail: GalleryDetail, comment: GalleryComment) {
+        val list = detail.comments?.comments ?: return
+        val remaining = list.filter { it.id != comment.id }.toTypedArray()
+        detail.comments?.comments = remaining
+        detailState = detailState?.copy(
+            detail = detail,
+            revision = (detailState?.revision ?: 0) + 1,
+            actionMessage = "已从当前列表移除（刷新后会恢复）",
+        )
+    }
+
+    fun loadMoreComments(detail: GalleryDetail) {
+        detailState = detailState?.copy(actionMessage = "正在加载全部评论…")
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    EhEngine.getGalleryDetail(
+                        null,
+                        DesktopBootstrap.get().http().client(),
+                        EhUrl.getGalleryDetailUrl(detail.gid, detail.token, 0, true),
+                    )
+                }
+            }
+            withContext(Dispatchers.Swing) {
+                result.fold(
+                    onSuccess = { fresh ->
+                        if (fresh.comments != null) {
+                            detail.comments = fresh.comments
+                        }
+                        detailState = detailState?.copy(
+                            detail = detail,
+                            revision = (detailState?.revision ?: 0) + 1,
+                            actionMessage = "全部评论已加载",
+                        )
+                    },
+                    onFailure = { error ->
+                        detailState = detailState?.copy(
+                            actionMessage = "加载评论失败：${error.message ?: error.javaClass.simpleName}",
                         )
                     },
                 )

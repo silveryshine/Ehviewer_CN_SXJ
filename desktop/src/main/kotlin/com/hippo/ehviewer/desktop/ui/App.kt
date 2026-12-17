@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
+import org.jsoup.Jsoup
 
 @Composable
 fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
@@ -95,6 +96,7 @@ fun App(viewModel: MainViewModel = remember { MainViewModel() }) {
             FavoriteDialog(viewModel)
             SearchDialog(viewModel)
             DownloadLabelPickerDialog(viewModel)
+            CommentEditorDialog(viewModel)
             if (showTagSelector) {
                 TagSelectorDialog(
                     viewModel = viewModel,
@@ -374,9 +376,31 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                                 "${comment.user.orEmpty()} · ${comment.score} 分",
                                 style = MaterialTheme.typography.labelSmall,
                             )
-                            Text(comment.comment.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                Jsoup.parse(comment.comment.orEmpty()).text(),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (comment.voteUpAble) {
+                                    TextButton({ viewModel.voteComment(detail, comment, 1) }) {
+                                        Text(if (comment.voteUpEd) "取消赞" else "赞")
+                                    }
+                                }
+                                if (comment.voteDownAble) {
+                                    TextButton({ viewModel.voteComment(detail, comment, -1) }) {
+                                        Text(if (comment.voteDownEd) "取消踩" else "踩")
+                                    }
+                                }
+                                if (comment.editable) {
+                                    TextButton({ viewModel.startEditComment(detail, comment) }) { Text("编辑") }
+                                    TextButton({ viewModel.removeCommentLocal(detail, comment) }) { Text("删除") }
+                                }
+                            }
                         }
                     }
+                }
+                if (detail.comments?.hasMore == true) {
+                    Button(onClick = { viewModel.loadMoreComments(detail) }) { Text("加载更多评论") }
                 }
                 var commentText by remember(detail.gid) { mutableStateOf("") }
                 LaunchedEffect(state.actionMessage) {
