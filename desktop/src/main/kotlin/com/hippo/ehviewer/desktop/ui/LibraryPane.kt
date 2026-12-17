@@ -183,6 +183,7 @@ fun LibraryPane(viewModel: MainViewModel) {
                         },
                         onLabel = { viewModel.requestLibraryLabel(listOf(item)) },
                         onRemove = { removeRequest = RemoveLibraryRequest(listOf(item), false) },
+                        onOpenDetail = { viewModel.openLibraryDetail(item) },
                     )
                 }
             }
@@ -239,10 +240,17 @@ private fun LibraryCard(
     onSelect: (Boolean) -> Unit,
     onLabel: () -> Unit,
     onRemove: () -> Unit,
+    onOpenDetail: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
         Column {
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !selectionMode, onClick = onOpenDetail)
+                    .padding(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
                 if (selectionMode) {
                     Checkbox(checked = selected, onCheckedChange = onSelect)
                     Spacer(Modifier.width(4.dp))

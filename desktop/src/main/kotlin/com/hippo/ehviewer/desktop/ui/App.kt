@@ -110,6 +110,7 @@ fun App(
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
                         Route.Downloads -> DownloadsPane(viewModel)
                         Route.Library -> LibraryPane(viewModel)
+                        is Route.LibraryDetail -> LibraryDetailPane(viewModel, route.gid)
                         Route.Watched -> WatchedPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)

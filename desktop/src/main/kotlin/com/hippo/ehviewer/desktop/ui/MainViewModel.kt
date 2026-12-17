@@ -87,6 +87,7 @@ sealed interface Route {
     data object Library : Route
     data object Watched : Route
     data object Settings : Route
+    data class LibraryDetail(val gid: Long) : Route
     data class Detail(val info: GalleryInfo) : Route
     data class Reader(val info: GalleryInfo, val backRoute: Route) : Route
 }
@@ -325,6 +326,11 @@ class MainViewModel {
 
     var watchedMessage by mutableStateOf<String?>(null)
         private set
+
+    var libraryDetailItem by mutableStateOf<LibraryItem?>(null)
+        private set
+
+    var libraryDetailBackRoute: Route = Route.Library
 
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
         private set
@@ -2302,20 +2308,6 @@ class MainViewModel {
             val loaded = withContext(Dispatchers.IO) {
                 syncFinishedDownloadsToLibrary(repos)
                 val list = repos.library().getAll()
-                for (item in list) {
-                    if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
-                        item.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN
-                    ) {
-                        val resolution = probeResolution(item) ?: continue
-                        val width = resolution.substringBefore('×').toIntOrNull() ?: continue
-                        item.imageMode = if (width > 1280) {
-                            DownloadInfo.IMAGE_MODE_ORIGIN
-                        } else {
-                            DownloadInfo.IMAGE_MODE_NORMAL
-                        }
-                        repos.library().upsert(item)
-                    }
-                }
                 val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
                 val labels = repos.downloads().getLabels().mapNotNull { it.label }
                 Triple(list, tags, labels)
@@ -2328,6 +2320,24 @@ class MainViewModel {
                     error = null,
                 )
                 downloadLabels = loaded.third
+            }
+            // 探测图片模式需要访问远程信息，放到后台，避免网络慢时阻塞本地库显示。
+            scope.launch(Dispatchers.IO) {
+                val repos = DesktopBootstrap.get().repositories
+                for (item in loaded.first) {
+                    if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
+                        item.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN
+                    ) {
+                        val resolution = runCatching { probeResolution(item) }.getOrNull() ?: continue
+                        val width = resolution.substringBefore('×').toIntOrNull() ?: continue
+                        item.imageMode = if (width > 1280) {
+                            DownloadInfo.IMAGE_MODE_ORIGIN
+                        } else {
+                            DownloadInfo.IMAGE_MODE_NORMAL
+                        }
+                        repos.library().upsert(item)
+                    }
+                }
             }
         }
     }
@@ -2439,6 +2449,38 @@ class MainViewModel {
                 libraryState = libraryState.copy(error = "归档文件不存在：${item.sourcePath}")
             }
         }
+    }
+
+    fun openLibraryDetail(item: LibraryItem) {
+        logger.info("library detail opened: gid={}, title={}", item.gid, item.title)
+        libraryDetailBackRoute = route
+        libraryDetailItem = item
+        route = Route.LibraryDetail(item.gid)
+        scope.launch {
+            val fresh = withContext(Dispatchers.IO) {
+                DesktopBootstrap.get().repositories.library().get(item.gid)
+            }
+            if (fresh != null) {
+                withContext(Dispatchers.Swing) {
+                    if (route == Route.LibraryDetail(item.gid)) {
+                        libraryDetailItem = fresh
+                    }
+                }
+            }
+        }
+    }
+
+    fun backFromLibraryDetail() {
+        libraryDetailItem = null
+        route = libraryDetailBackRoute
+    }
+
+    fun openOnlineDetailFromLibrary(item: LibraryItem) {
+        if (item.token.isNullOrBlank()) {
+            libraryState = libraryState.copy(message = "该条目没有站点 token，无法打开在线详情")
+            return
+        }
+        openDetail(item)
     }
 
     fun removeLibraryItem(item: LibraryItem, deleteFiles: Boolean = false) {
