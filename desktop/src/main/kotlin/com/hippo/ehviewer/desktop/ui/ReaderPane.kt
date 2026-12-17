@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -453,7 +454,7 @@ fun ReaderPane(viewModel: MainViewModel) {
                     ReaderMode.CONTINUOUS ->
                         "连续 · 滚轮滚动 · ←/→ 上下页 · C 模式 · R 方向 · F11 全屏 · Esc 返回"
                     ReaderMode.DOUBLE ->
-                        "双页 · ←/→ 翻页 · R 方向 · C 模式 · F11 全屏 · Esc 返回"
+                        "双页 · ←/→ 翻页 · Ctrl+滚轮缩放 · 拖动平移 · 双击缩放 · M 适应 · R 方向 · C 模式 · F11 全屏 · Esc 返回"
                     ReaderMode.SINGLE ->
                         "单页 · ←/→ 翻页 · Ctrl+滚轮缩放 · 拖动平移 · 双击缩放 · M 适应 · C 模式 · R 方向 · F11 全屏"
                 },
@@ -465,6 +466,7 @@ fun ReaderPane(viewModel: MainViewModel) {
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
     val first = state.index
@@ -473,22 +475,114 @@ private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
         viewModel.ensureReaderPage(first)
         second?.let { viewModel.ensureReaderPage(it) }
     }
-    Row(
-        Modifier.fillMaxSize().padding(top = 52.dp, bottom = 132.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    var zoom by remember(state.index, state.fitMode, state.direction) { mutableStateOf(1f) }
+    var pan by remember(state.index, state.fitMode, state.direction) { mutableStateOf(Offset.Zero) }
+    var lastWheelAt by remember { mutableStateOf(0L) }
+    val imageScale = when (state.fitMode) {
+        ReaderFitMode.FIT -> ContentScale.Fit
+        ReaderFitMode.WIDTH -> ContentScale.FillWidth
+        ReaderFitMode.HEIGHT -> ContentScale.FillHeight
+        ReaderFitMode.ORIGINAL -> ContentScale.None
+    }
+    val hasError = viewModel.readerPageErrors[first] != null ||
+        (second != null && viewModel.readerPageErrors[second] != null)
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(top = 52.dp, bottom = 132.dp)
+            .background(Color.Black)
+            .clipToBounds(),
     ) {
-        if (state.direction == ReaderDirection.LTR) {
-            DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight())
-            second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight()) }
-        } else {
-            second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight()) }
-            DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight())
+        Row(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                    translationX = pan.x
+                    translationY = pan.y
+                    transformOrigin = TransformOrigin.Center
+                },
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (state.direction == ReaderDirection.LTR) {
+                DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight(), imageScale)
+                second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight(), imageScale) }
+            } else {
+                second?.let { DoubleSlot(viewModel, it, Modifier.weight(1f).fillMaxHeight(), imageScale) }
+                DoubleSlot(viewModel, first, Modifier.weight(1f).fillMaxHeight(), imageScale)
+            }
+        }
+        if (!hasError) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onPointerEvent(PointerEventType.Scroll) { event ->
+                        val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if (delta == 0f) {
+                            return@onPointerEvent
+                        }
+                        if (event.keyboardModifiers.isCtrlPressed) {
+                            zoom = (zoom * if (delta > 0) 1.15f else 1f / 1.15f).coerceIn(1f, 8f)
+                            if (zoom <= 1f) {
+                                pan = Offset.Zero
+                            }
+                            return@onPointerEvent
+                        }
+                        val now = System.currentTimeMillis()
+                        if (now - lastWheelAt < 250) {
+                            return@onPointerEvent
+                        }
+                        lastWheelAt = now
+                        if (delta > 0) viewModel.readerNext() else viewModel.readerPrev()
+                    }
+                    .pointerInput(state.index, state.fitMode, state.direction) {
+                        detectTransformGestures { _, panChange, zoomChange, _ ->
+                            zoom = (zoom * zoomChange).coerceIn(1f, 8f)
+                            pan += panChange
+                            val maxX = size.width * (zoom - 1f) / 2f
+                            val extraY = if (state.fitMode == ReaderFitMode.WIDTH ||
+                                state.fitMode == ReaderFitMode.ORIGINAL
+                            ) size.height * 0.5f else 0f
+                            val maxY = size.height * (zoom - 1f) / 2f + extraY
+                            pan = Offset(
+                                pan.x.coerceIn(-maxX, maxX),
+                                pan.y.coerceIn(-maxY, maxY),
+                            )
+                            if (zoom <= 1f) {
+                                pan = Offset.Zero
+                            }
+                        }
+                    }
+                    .pointerInput(state.index, state.direction) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                zoom = if (zoom > 1f) 1f else 2.5f
+                                pan = Offset.Zero
+                            },
+                        ) { offset ->
+                            if (state.pages.isNotEmpty()) {
+                                if (offset.x < size.width / 2f) {
+                                    viewModel.readerPrev()
+                                } else {
+                                    viewModel.readerNext()
+                                }
+                            }
+                        }
+                    },
+            )
         }
     }
 }
 
 @Composable
-private fun DoubleSlot(viewModel: MainViewModel, index: Int, modifier: Modifier) {
+private fun DoubleSlot(
+    viewModel: MainViewModel,
+    index: Int,
+    modifier: Modifier,
+    contentScale: ContentScale,
+) {
     val image = viewModel.readerPageBitmaps[index]
     val error = viewModel.readerPageErrors[index]
     Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
@@ -497,7 +591,7 @@ private fun DoubleSlot(viewModel: MainViewModel, index: Int, modifier: Modifier)
                 bitmap = image,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
+                contentScale = contentScale,
             )
 
             error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
