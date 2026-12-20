@@ -97,15 +97,17 @@ fun App(
                     onSettings = { viewModel.showPlaceholder(Route.Settings) },
                 )
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    TopBar(
-                        viewModel = viewModel,
-                        query = query,
-                        onQueryChange = { query = it },
-                        onSearch = { viewModel.search(query) },
-                        onRefresh = viewModel::loadHome,
-                        onAdvanced = viewModel::openSearchDialog,
-                        onTagSelector = { showTagSelector = true },
-                    )
+                    if (viewModel.route !is Route.Reader) {
+                        TopBar(
+                            viewModel = viewModel,
+                            query = query,
+                            onQueryChange = { query = it },
+                            onSearch = { viewModel.search(query) },
+                            onRefresh = viewModel::loadHome,
+                            onAdvanced = viewModel::openSearchDialog,
+                            onTagSelector = { showTagSelector = true },
+                        )
+                    }
                     when (val route = viewModel.route) {
                         Route.List, Route.Popular, Route.Favorites, Route.History -> GalleryListPane(viewModel)
                         Route.Downloads -> DownloadsPane(viewModel)
