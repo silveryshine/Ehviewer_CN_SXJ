@@ -288,6 +288,8 @@ public final class DownloadEngine implements AutoCloseable {
 
     private void runTask(Task task) {
         task.stop = false;
+        task.failed.set(0);
+        task.downloaded.set(0);
         task.info.state = DownloadInfo.STATE_DOWNLOAD;
         task.info.finished = 0;
         task.info.downloaded = 0;

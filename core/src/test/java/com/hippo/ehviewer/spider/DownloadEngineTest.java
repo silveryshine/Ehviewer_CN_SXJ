@@ -98,6 +98,42 @@ public class DownloadEngineTest {
     }
 
     @Test
+    public void resetsFailureCounterWhenResumingCompletedRetry() throws Exception {
+        GalleryInfo info = new GalleryInfo();
+        info.gid = 86L;
+        info.token = "retry-token";
+        info.title = "retry after failure";
+        info.pages = 2;
+
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        FakeFetcher fetcher = new FakeFetcher();
+        fetcher.failImages = true;
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1);
+        engine.enqueue(info, "test");
+
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline &&
+                (downloads.get(86L) == null || downloads.get(86L).state != DownloadInfo.STATE_FAILED)) {
+            Thread.sleep(50);
+        }
+        assertEquals(DownloadInfo.STATE_FAILED, downloads.get(86L).state);
+
+        fetcher.failImages = false;
+        engine.resume(86L);
+        while (System.currentTimeMillis() < deadline &&
+                (downloads.get(86L) == null || downloads.get(86L).state != DownloadInfo.STATE_FINISH)) {
+            Thread.sleep(50);
+        }
+        DownloadInfo state = downloads.get(86L);
+        engine.close();
+
+        assertEquals(DownloadInfo.STATE_FINISH, state.state);
+        assertEquals(2, state.downloaded);
+        assertEquals(2, state.finished);
+    }
+
+    @Test
     public void downloadsQueuedGalleryAndWritesFinishState() throws Exception {
         GalleryInfo info = new GalleryInfo();
         info.gid = 42L;
@@ -218,6 +254,7 @@ public class DownloadEngineTest {
     private static class FakeFetcher implements PageFetcher {
         final List<String> imageCalls = Collections.synchronizedList(new ArrayList<>());
         int detailPages = 0;
+        volatile boolean failImages = false;
 
         @Override
         public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {
@@ -246,6 +283,9 @@ public class DownloadEngineTest {
         @Override
         public byte[] fetchImage(String imageUrl, String referer) {
             imageCalls.add(imageUrl);
+            if (failImages) {
+                throw new RuntimeException("simulated image failure");
+            }
             return jpeg();
         }
 
