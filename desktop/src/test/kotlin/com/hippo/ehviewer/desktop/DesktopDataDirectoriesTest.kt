@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.desktop
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -66,5 +67,35 @@ class DesktopDataDirectoriesTest {
 
         assertEquals(tempRoot, result.configRoot)
         assertEquals(tempRoot.resolve("download"), result.downloadRoot)
+    }
+
+    @Test
+    fun parsesBothDataDirectoryArgumentForms() {
+        val expected = Paths.get("D:/EhViewerData").toAbsolutePath().normalize()
+        assertEquals(expected, parseDataDirectoryArgument(arrayOf("--data-dir=D:/EhViewerData")))
+        assertEquals(expected, parseDataDirectoryArgument(arrayOf("--data-dir", "D:/EhViewerData")))
+        assertNull(parseDataDirectoryArgument(arrayOf("--data-dir")))
+        assertNull(parseDataDirectoryArgument(arrayOf("--data-dir=")))
+    }
+
+    @Test
+    fun commandLineDataDirectoryOverridesEnvironmentVariable() {
+        val expected = Paths.get("D:/ArgData").toAbsolutePath().normalize()
+        assertEquals(
+            expected,
+            configuredDesktopDataDirectory(
+                arrayOf("--data-dir=D:/ArgData"),
+                mapOf("EHV_DATA_DIR" to "D:/EnvData"),
+            ),
+        )
+    }
+
+    @Test
+    fun environmentDataDirectoryIsUsedWhenNoArgumentIsPresent() {
+        val expected = Paths.get("D:/EnvData").toAbsolutePath().normalize()
+        assertEquals(
+            expected,
+            configuredDesktopDataDirectory(emptyArray(), mapOf("EHV_DATA_DIR" to "D:/EnvData")),
+        )
     }
 }

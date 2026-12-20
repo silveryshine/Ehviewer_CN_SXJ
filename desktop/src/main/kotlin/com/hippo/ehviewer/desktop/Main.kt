@@ -27,8 +27,8 @@ private val TrayIcon = object : Painter() {
     }
 }
 
-fun main() {
-    DesktopBootstrap.init()
+fun main(args: Array<String>) {
+    DesktopBootstrap.init(args)
     application {
         var visible by remember { mutableStateOf(true) }
         val windowState = rememberWindowState(size = DpSize(1200.dp, 820.dp))

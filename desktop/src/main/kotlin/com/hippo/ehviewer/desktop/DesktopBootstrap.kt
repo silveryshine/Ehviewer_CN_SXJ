@@ -20,7 +20,11 @@ object DesktopBootstrap {
 
     @JvmStatic
     @Synchronized
-    fun init(): DesktopPlatform {
+    fun init(): DesktopPlatform = init(emptyArray())
+
+    @JvmStatic
+    @Synchronized
+    fun init(args: Array<String>): DesktopPlatform {
         platform?.let { return it }
 
         // Windows 下让 JVM 走 WinINET 系统代理；IPv4 优先避免部分站点 IPv6 黑洞。
@@ -29,12 +33,15 @@ object DesktopBootstrap {
 
         val appData = System.getenv("APPDATA")
         val userHome = Paths.get(System.getProperty("user.home"))
-        val preferredConfig: Path = if (appData.isNullOrBlank()) {
+        val standardConfig: Path = if (appData.isNullOrBlank()) {
             userHome.resolve(".ehviewer")
         } else {
             Paths.get(appData, "EhViewer")
         }
-        val preferredDownload: Path = userHome.resolve("EhViewer").resolve("download")
+        val standardDownload: Path = userHome.resolve("EhViewer").resolve("download")
+        val configuredRoot = configuredDesktopDataDirectory(args)
+        val preferredConfig: Path = configuredRoot ?: standardConfig
+        val preferredDownload: Path = configuredRoot?.resolve("download") ?: standardDownload
         val portableRoot = portableDesktopDataRoot()
         val tempRoot = Paths.get(System.getProperty("java.io.tmpdir"), "EhViewer")
         val directories = selectDesktopDataDirectories(
@@ -59,7 +66,22 @@ object DesktopBootstrap {
         val sqliteTempDir = configRoot.resolve("tmp")
         Files.createDirectories(sqliteTempDir)
         System.setProperty("org.sqlite.tmpdir", sqliteTempDir.toString())
-        if (configRoot != preferredConfig || downloadRoot != preferredDownload) {
+        if (configuredRoot != null) {
+            if (configRoot == configuredRoot) {
+                LoggerFactory.getLogger("EhViewer.Bootstrap").info(
+                    "Using configured data directory config={} download={}",
+                    configRoot,
+                    downloadRoot,
+                )
+            } else {
+                LoggerFactory.getLogger("EhViewer.Bootstrap").warn(
+                    "Configured data directory {} is not usable; using config={} download={}",
+                    configuredRoot,
+                    configRoot,
+                    downloadRoot,
+                )
+            }
+        } else if (configRoot != preferredConfig || downloadRoot != preferredDownload) {
             LoggerFactory.getLogger("EhViewer.Bootstrap").warn(
                 "Standard data directories are not writable; using config={} download={}",
                 configRoot,

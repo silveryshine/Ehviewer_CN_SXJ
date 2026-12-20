@@ -39,6 +39,7 @@ import com.hippo.ehviewer.desktop.DesktopBootstrap
 import com.hippo.ehviewer.desktop.UpdateChecker
 import com.hippo.ehviewer.desktop.UpdateInfo
 import com.hippo.ehviewer.desktop.ReadPageCache
+import com.hippo.ehviewer.desktop.switchDesktopDataDirectory
 import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
 import kotlinx.coroutines.Dispatchers
@@ -439,6 +440,32 @@ fun SettingsPane(viewModel: MainViewModel) {
             }
         }
 
+        SettingsSection("应用数据目录") {
+            Text(
+                "当前目录：${platform.configDirectory}",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "ehviewer.db、cookies.db、settings.properties 都保存在这里。" +
+                    "选择一个已有 ehviewer.db 的目录会直接使用它；选择空目录则会把当前数据复制过去。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = {
+                val selected = chooseDirectory("选择应用数据目录")?.toPath()
+                    ?.toAbsolutePath()?.normalize() ?: return@Button
+                scope.launch {
+                    message = "正在设置应用数据目录…"
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { switchDesktopDataDirectory(platform, selected) }
+                    }
+                    message = result.fold(
+                        onSuccess = { "$it\n新目录：$selected" },
+                        onFailure = { "设置应用数据目录失败：${it.message ?: it.javaClass.simpleName}" },
+                    )
+                }
+            }) { Text("更改应用数据目录") }
+        }
+
         SettingsSection("标签翻译") {
             Text(
                 viewModel.tagDatabaseMessage ?: "标签翻译尚未加载",
@@ -637,9 +664,10 @@ internal fun parseCookieInput(raw: String): Map<String, String> {
     return result
 }
 
-private fun chooseDirectory(): File? {    val chooser = JFileChooser().apply {
+private fun chooseDirectory(title: String = "选择下载目录"): File? {
+    val chooser = JFileChooser().apply {
         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-        dialogTitle = "选择下载目录"
+        dialogTitle = title
     }
     return if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) chooser.selectedFile else null
 }

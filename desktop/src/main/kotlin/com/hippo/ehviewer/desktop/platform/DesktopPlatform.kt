@@ -84,6 +84,8 @@ class DesktopPlatform(
 
     fun cookieCount(domain: String): Int = cookieStore.getForDomain(domain).size
 
+    fun backupCookiesTo(target: Path) = cookieStore.backupTo(target)
+
     companion object {
         const val KEY_DOWNLOAD_DIR = "download_location"
     }

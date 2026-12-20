@@ -84,6 +84,15 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
         connection.createStatement().use { it.executeUpdate("DELETE FROM cookies") }
     }
 
+    /** Online copy for moving the application data directory. */
+    @Synchronized
+    fun backupTo(target: Path) {
+        target.parent?.let { Files.createDirectories(it) }
+        if (Files.exists(target)) Files.delete(target)
+        val escaped = target.toAbsolutePath().toString().replace("'", "''")
+        connection.createStatement().use { it.execute("VACUUM INTO '$escaped'") }
+    }
+
     @Synchronized
     override fun close() {
         connection.close()
