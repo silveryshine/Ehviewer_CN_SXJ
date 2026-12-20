@@ -356,9 +356,14 @@ public final class DownloadEngine implements AutoCloseable {
                 task.info.state = task.paused
                         ? DownloadInfo.STATE_PAUSED
                         : DownloadInfo.STATE_WAIT;
-            } else if (task.failed.get() > 0 ||
-                    (task.info.pages <= 0 && task.downloaded.get() == 0)) {
+            } else if (task.info.pages <= 0 && task.downloaded.get() == 0) {
                 task.info.state = DownloadInfo.STATE_FAILED;
+            } else if (task.failed.get() > 0) {
+                task.info.state = DownloadInfo.STATE_FAILED;
+            } else if (task.info.pages > 0 && task.downloaded.get() < task.info.pages) {
+                // The task was resumed while the previous pause was still
+                // unwinding. Its new queue entry will run it again.
+                task.info.state = DownloadInfo.STATE_WAIT;
             } else {
                 task.info.state = DownloadInfo.STATE_FINISH;
                 task.info.remaining = 0;

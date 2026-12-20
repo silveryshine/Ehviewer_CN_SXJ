@@ -136,6 +136,7 @@ public class DownloadEngineTest {
     @Test
     public void pauseIsVisibleAndCanBeResumed() throws Exception {
         GalleryInfo info = gallery(87L, "pause and resume");
+        info.pages = 2;
         FakeDownloadRepository downloads = new FakeDownloadRepository();
         BlockingFetcher fetcher = new BlockingFetcher();
         DownloadEngine engine = new DownloadEngine(
@@ -148,16 +149,19 @@ public class DownloadEngineTest {
             assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(87L).state);
 
             fetcher.release.countDown();
-            Thread.sleep(300);
-            assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(87L).state);
-
             engine.resume(87L);
             long deadline = System.currentTimeMillis() + 10_000;
             while (System.currentTimeMillis() < deadline &&
                     downloads.get(87L).state != DownloadInfo.STATE_FINISH) {
                 Thread.sleep(50);
             }
-            assertEquals(DownloadInfo.STATE_FINISH, downloads.get(87L).state);
+            assertEquals(
+                    "state=" + downloads.get(87L).state
+                            + ", downloaded=" + downloads.get(87L).downloaded
+                            + ", pages=" + downloads.get(87L).pages,
+                    DownloadInfo.STATE_FINISH,
+                    downloads.get(87L).state);
+            assertEquals(2, downloads.get(87L).downloaded);
         } finally {
             fetcher.release.countDown();
             engine.close();

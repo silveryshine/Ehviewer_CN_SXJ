@@ -303,7 +303,11 @@ public final class SpiderQueen implements AutoCloseable {
 
     public void cancel() {
         mCancelled.set(true);
-        mExecutor.shutdownNow();
+        // Let tasks that were already submitted run their finally blocks so
+        // downloadAll's CountDownLatch always reaches zero. shutdownNow would
+        // discard queued tasks without counting them down and deadlock the
+        // engine worker after a pause.
+        mExecutor.shutdown();
     }
 
     private String ensurePToken(int index) throws ParseException {
