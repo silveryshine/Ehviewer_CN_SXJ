@@ -5,6 +5,7 @@ import com.hippo.ehviewer.core.AppContext
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.core.repo.CoreRepositories
 import com.hippo.ehviewer.desktop.platform.DesktopPlatform
+import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -27,14 +28,24 @@ object DesktopBootstrap {
         System.setProperty("java.net.preferIPv4Stack", "true")
 
         val appData = System.getenv("APPDATA")
-        val configRoot: Path = if (appData.isNullOrBlank()) {
-            Paths.get(System.getProperty("user.home"), ".ehviewer")
+        val userHome = Paths.get(System.getProperty("user.home"))
+        val preferredConfig: Path = if (appData.isNullOrBlank()) {
+            userHome.resolve(".ehviewer")
         } else {
             Paths.get(appData, "EhViewer")
         }
-        val downloadRoot: Path = Paths.get(System.getProperty("user.home"), "EhViewer", "download")
-        Files.createDirectories(configRoot)
-        Files.createDirectories(downloadRoot)
+        val preferredDownload: Path = userHome.resolve("EhViewer").resolve("download")
+        val portableRoot = portableDesktopDataRoot()
+        val tempRoot = Paths.get(System.getProperty("java.io.tmpdir"), "EhViewer")
+        val directories = selectDesktopDataDirectories(
+            preferredConfig = preferredConfig,
+            preferredDownload = preferredDownload,
+            portableRoot = portableRoot,
+            tempRoot = tempRoot,
+            isWritable = ::isWritableDirectory,
+        )
+        val configRoot: Path = directories.configRoot
+        val downloadRoot: Path = directories.downloadRoot
 
         val logDir = configRoot.resolve("logs")
         Files.createDirectories(logDir)
@@ -43,6 +54,18 @@ object DesktopBootstrap {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "info")
         System.setProperty("org.slf4j.simpleLogger.showDateTime", "true")
         System.setProperty("org.slf4j.simpleLogger.dateTimeFormat", "yyyy-MM-dd HH:mm:ss")
+        // sqlite-jdbc unpacks its native DLL into this directory. The system
+        // temp directory can be read-only in restricted Windows environments.
+        val sqliteTempDir = configRoot.resolve("tmp")
+        Files.createDirectories(sqliteTempDir)
+        System.setProperty("org.sqlite.tmpdir", sqliteTempDir.toString())
+        if (configRoot != preferredConfig || downloadRoot != preferredDownload) {
+            LoggerFactory.getLogger("EhViewer.Bootstrap").warn(
+                "Standard data directories are not writable; using config={} download={}",
+                configRoot,
+                downloadRoot,
+            )
+        }
 
         val created = DesktopPlatform(configRoot, downloadRoot)
         CoreSettings.init(created.settings())

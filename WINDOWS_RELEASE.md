@@ -22,6 +22,14 @@
 - 标签翻译缓存：`%APPDATA%\EhViewer\tag-translations`
 - 日志：`%APPDATA%\EhViewer\logs\ehviewer.log`
 
+如果上述目录不可写，程序会自动回退到解压目录下的 `data`：
+
+- 设置/数据库/Cookie：`data`
+- 下载目录：`data\download`
+- 日志：`data\logs\ehviewer.log`
+
+设置页会显示当前实际使用的数据目录。
+
 设置页提供“打开数据目录”和“打开日志目录”。
 
 ## 检查更新
