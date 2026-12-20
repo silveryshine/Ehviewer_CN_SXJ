@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +55,7 @@ fun LibraryPane(viewModel: MainViewModel) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(LibrarySort.ADDED) }
     var labelFilter by remember { mutableStateOf("全部") }
+    var fileFilter by remember { mutableStateOf("全部") }
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var removeRequest by remember { mutableStateOf<RemoveLibraryRequest?>(null) }
@@ -61,12 +63,26 @@ fun LibraryPane(viewModel: MainViewModel) {
         (listOf("全部", "默认") + viewModel.downloadLabels).distinct()
     }
 
-    val items = remember(state.items, state.tags, query, sort, labelFilter, viewModel.downloadLabels) {
+    val items = remember(
+        state.items,
+        state.tags,
+        state.missingLocalIds,
+        query,
+        sort,
+        labelFilter,
+        fileFilter,
+        viewModel.downloadLabels,
+    ) {
         val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         state.items
             .filter { item ->
                 val label = item.label ?: "默认"
                 val labelMatches = labelFilter == "全部" || label == labelFilter
+                val fileMatches = when (fileFilter) {
+                    "需补全下载" -> item.gid in state.missingLocalIds
+                    "本地已有" -> item.gid !in state.missingLocalIds
+                    else -> true
+                }
                 val textMatches = if (tokens.isEmpty()) {
                     true
                 } else {
@@ -76,7 +92,7 @@ fun LibraryPane(viewModel: MainViewModel) {
                             tags.any { it.lowercase().contains(token) }
                     }
                 }
-                labelMatches && textMatches
+                labelMatches && textMatches && fileMatches
             }
             .sortedWith(
                 when (sort) {
@@ -121,12 +137,31 @@ fun LibraryPane(viewModel: MainViewModel) {
                 sort = LibrarySort.entries.first { it.label == value }
             }
             FilterDropdown("下载标签", labelOptions, labelFilter) { labelFilter = it }
+            FilterDropdown(
+                "文件状态",
+                listOf("全部", "需补全下载", "本地已有"),
+                fileFilter,
+            ) { fileFilter = it }
         }
         state.error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
         }
         state.message?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        state.tagProgress?.let { progress ->
+            if (progress.total > 0) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        "标签补全进度：${progress.done} / ${progress.total}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress.done.toFloat() / progress.total },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                }
+            }
         }
         if (selectionMode) {
             val chosen = state.items.filter { it.gid in selected }

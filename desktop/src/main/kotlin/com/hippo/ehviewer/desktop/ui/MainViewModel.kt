@@ -206,6 +206,12 @@ data class LibraryUiState(
     val message: String? = null,
     val tags: Map<Long, List<String>> = emptyMap(),
     val missingLocalIds: Set<Long> = emptySet(),
+    val tagProgress: TagCompletionProgress? = null,
+)
+
+data class TagCompletionProgress(
+    val done: Int,
+    val total: Int,
 )
 
 private data class LibraryLoadResult(
@@ -2426,43 +2432,75 @@ class MainViewModel {
     fun refreshLibraryTags() {
         scope.launch {
             withContext(Dispatchers.Swing) {
-                libraryState = libraryState.copy(message = "正在补全画廊标签…")
+                libraryState = libraryState.copy(
+                    message = "正在检查需要补全标签的条目…",
+                    tagProgress = TagCompletionProgress(0, 0),
+                )
             }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val repos = DesktopBootstrap.get().repositories
                     val client = DesktopBootstrap.get().http().client()
-                    for (item in repos.library().getAll()) {
-                        if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD || item.token.isNullOrEmpty()) {
-                            continue
+                    val candidates = repos.library().getAll().filter {
+                        it.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
+                            !it.token.isNullOrEmpty() &&
+                            repos.tagCache().get(it.gid) == null
+                    }
+                    var succeeded = 0
+                    var skipped = 0
+                    if (candidates.isNotEmpty()) {
+                        withContext(Dispatchers.Swing) {
+                            libraryState = libraryState.copy(
+                                message = "正在补全画廊标签：0 / ${candidates.size}",
+                                tagProgress = TagCompletionProgress(0, candidates.size),
+                            )
                         }
-                        if (repos.tagCache().get(item.gid) != null) {
-                            continue
-                        }
+                    }
+                    for ((index, item) in candidates.withIndex()) {
                         val detail = runCatching {
                             EhEngine.getGalleryDetail(
                                 null,
                                 client,
                                 EhUrl.getGalleryDetailUrl(item.gid, item.token),
                             )
-                        }.getOrNull() ?: continue
-                        if (detail.tags != null) {
+                        }.getOrNull()
+                        if (detail?.tags != null) {
                             repos.tagCache().put(GalleryTags.fromGroups(item.gid, detail.tags))
+                            succeeded++
+                        } else {
+                            skipped++
+                        }
+                        val done = index + 1
+                        withContext(Dispatchers.Swing) {
+                            libraryState = libraryState.copy(
+                                message = "正在补全画廊标签：$done / ${candidates.size}",
+                                tagProgress = TagCompletionProgress(done, candidates.size),
+                            )
                         }
                     }
-                    repos.tagCache().getAll().associate { it.gid to it.toTagList() }
+                    Triple(
+                        repos.tagCache().getAll().associate { it.gid to it.toTagList() },
+                        succeeded,
+                        skipped,
+                    )
                 }
             }
             withContext(Dispatchers.Swing) {
                 result.fold(
-                    onSuccess = { tags ->
+                    onSuccess = { (tags, succeeded, skipped) ->
                         libraryState = libraryState.copy(
                             tags = tags,
-                            message = "画廊标签补全完成：${tags.size} 条",
+                            tagProgress = null,
+                            message = if (succeeded == 0 && skipped == 0) {
+                                "没有需要补全标签的条目（现有缓存 ${tags.size} 条）"
+                            } else {
+                                "画廊标签补全完成：成功 $succeeded 条，跳过 $skipped 条（已下架或无法获取）"
+                            },
                         )
                     },
                     onFailure = { error ->
                         libraryState = libraryState.copy(
+                            tagProgress = null,
                             message = "标签补全失败：${error.message ?: error.javaClass.simpleName}",
                         )
                     },
