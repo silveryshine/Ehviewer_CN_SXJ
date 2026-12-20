@@ -48,6 +48,7 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
 
     val tags = viewModel.libraryState.tags[gid].orEmpty()
     val downloadSource = item.sourceType == LibraryItem.SOURCE_DOWNLOAD
+    val missingLocalImages = gid in viewModel.libraryState.missingLocalIds
 
     Column(
         Modifier
@@ -92,11 +93,14 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { viewModel.openLibraryItem(item) }) { Text("阅读") }
             if (downloadSource) {
-                Button(onClick = { viewModel.redownloadLibraryItem(item) }) {
-                    Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
-                }
-                Button(onClick = { viewModel.completeLibraryItem(item) }) {
-                    Text("补全下载")
+                if (missingLocalImages) {
+                    Button(onClick = { viewModel.completeLibraryItem(item) }) {
+                        Text("补全下载")
+                    }
+                } else {
+                    Button(onClick = { viewModel.redownloadLibraryItem(item) }) {
+                        Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
+                    }
                 }
             }
             TextButton(onClick = { viewModel.requestLibraryLabel(listOf(item)) }) { Text("修改标签") }
@@ -104,7 +108,11 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
         }
         if (downloadSource) {
             Text(
-                "“补全下载”按设置中的默认下载分辨率，只补缺失页面；“下载原图/下载1280px”会清除现有文件并按相反档位重下。",
+                if (missingLocalImages) {
+                    "此条目没有本地图片；补全下载会按设置中的默认下载分辨率下载。"
+                } else {
+                    "此条目已有本地图片；下载原图/下载1280px 会清除现有文件，并按相反档位重下。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

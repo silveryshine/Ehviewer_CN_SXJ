@@ -205,11 +205,19 @@ data class LibraryUiState(
     val error: String? = null,
     val message: String? = null,
     val tags: Map<Long, List<String>> = emptyMap(),
+    val missingLocalIds: Set<Long> = emptySet(),
+)
+
+private data class LibraryLoadResult(
+    val items: List<LibraryItem>,
+    val tags: Map<Long, List<String>>,
+    val labels: List<String>,
+    val missingLocalIds: Set<Long>,
 )
 
 private data class LibraryCompletionOutcome(
     val queued: Int,
-    val complete: Int,
+    val withLocalImages: Int,
     val active: Int,
     val archived: Int,
     val originImage: Boolean,
@@ -386,6 +394,7 @@ class MainViewModel {
     private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private var resolutionScanJob: Job? = null
     private var libraryProbeJob: Job? = null
+    private var activeDownloadIds: Set<Long> = emptySet()
 
     private var currentDetailGid: Long? = null
 
@@ -2328,23 +2337,31 @@ class MainViewModel {
                     val list = repos.library().getAll()
                     val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
                     val labels = repos.downloads().getLabels().mapNotNull { it.label }
-                    Triple(list, tags, labels)
+                    val missingLocalIds = list.asSequence()
+                        .filter {
+                            it.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
+                                !hasLocalLibraryImages(it)
+                        }
+                        .map { it.gid }
+                        .toSet()
+                    LibraryLoadResult(list, tags, labels, missingLocalIds)
                 }
                 withContext(Dispatchers.Swing) {
                     libraryState = libraryState.copy(
                         loading = false,
-                        items = loaded.first,
-                        tags = loaded.second,
+                        items = loaded.items,
+                        tags = loaded.tags,
                         error = null,
+                        missingLocalIds = loaded.missingLocalIds,
                     )
-                    downloadLabels = loaded.third
+                    downloadLabels = loaded.labels
                 }
-                logger.info("library loaded: {} items", loaded.first.size)
+                logger.info("library loaded: {} items", loaded.items.size)
                 // 探测图片模式只需逐条读取本地首页头信息，放在后台并批量提交，
                 // 不再阻塞列表显示，也不为每一行单独 fsync。
                 libraryProbeJob?.cancel()
                 libraryProbeJob = scope.launch(Dispatchers.IO) {
-                    probeUnknownLibraryModes(repos, loaded.first)
+                    probeUnknownLibraryModes(repos, loaded.items)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2619,10 +2636,24 @@ class MainViewModel {
     fun isLibraryOrigin(item: LibraryItem): Boolean =
         item.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN
 
+    private fun hasLocalLibraryImages(item: LibraryItem): Boolean {
+        val storage = DesktopBootstrap.get().storage()
+        val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
+            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
+            ?: return false
+        if (!dir.exists() || !dir.isDirectory()) return false
+        val children = dir.children() ?: return false
+        return children.any { child ->
+            !child.isDirectory() && SpiderDen.SUPPORT_IMAGE_EXTENSIONS.any { extension ->
+                child.name().endsWith(extension, ignoreCase = true)
+            }
+        }
+    }
+
     /**
-     * Queues only missing pages, leaving already downloaded page files in
-     * place. The engine's two-argument enqueue applies the download resolution
-     * selected in Settings (1280px or original).
+     * Only items with no local images use this path. It queues the gallery with
+     * the download resolution selected in Settings; the two-argument enqueue
+     * is what applies that default (1280px or original).
      */
     fun completeLibraryItem(item: LibraryItem) {
         completeLibraryDownloads(listOf(item))
@@ -2631,13 +2662,13 @@ class MainViewModel {
     fun completeLibraryDownloads(items: List<LibraryItem>) {
         if (items.isEmpty()) return
         scope.launch {
-            libraryState = libraryState.copy(message = "正在检查缺失文件…")
+            libraryState = libraryState.copy(message = "正在检查本地图片…")
             val outcome = withContext(Dispatchers.IO) {
                 val platform = DesktopBootstrap.get()
                 val engine = engine()
                 val downloadStates = engine.getAll().associateBy { it.gid }
                 var queued = 0
-                var complete = 0
+                var withLocalImages = 0
                 var active = 0
                 var archived = 0
                 for (item in items) {
@@ -2645,13 +2676,13 @@ class MainViewModel {
                         archived++
                         continue
                     }
+                    if (hasLocalLibraryImages(item)) {
+                        withLocalImages++
+                        continue
+                    }
                     val state = downloadStates[item.gid]?.state
                     if (state == DownloadInfo.STATE_WAIT || state == DownloadInfo.STATE_DOWNLOAD) {
                         active++
-                        continue
-                    }
-                    if (!isLibraryDownloadIncomplete(item)) {
-                        complete++
                         continue
                     }
                     val origin = CoreSettings.getDownloadOriginImage()
@@ -2668,7 +2699,7 @@ class MainViewModel {
                 }
                 LibraryCompletionOutcome(
                     queued = queued,
-                    complete = complete,
+                    withLocalImages = withLocalImages,
                     active = active,
                     archived = archived,
                     originImage = CoreSettings.getDownloadOriginImage(),
@@ -2678,7 +2709,9 @@ class MainViewModel {
             libraryState = libraryState.copy(
                 message = buildString {
                     append("补全下载（默认 $resolution）：已加入 ${outcome.queued} 项")
-                    if (outcome.complete > 0) append("，文件已完整 ${outcome.complete} 项")
+                    if (outcome.withLocalImages > 0) {
+                        append("，已有本地图片 ${outcome.withLocalImages} 项（请用原来的反向重下）")
+                    }
                     if (outcome.active > 0) append("，已在下载队列 ${outcome.active} 项")
                     if (outcome.archived > 0) append("，跳过归档 ${outcome.archived} 项")
                 },
@@ -2687,52 +2720,23 @@ class MainViewModel {
         }
     }
 
-    private fun isLibraryDownloadIncomplete(item: LibraryItem): Boolean {
-        val platform = DesktopBootstrap.get()
-        val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
-            ?: item.sourcePath?.let { platform.storage().downloadDir().child(it) }
-            ?: return true
-        if (!dir.exists() || !dir.isDirectory()) return true
-
-        var expectedPages = item.pages
-        if (expectedPages <= 0) {
-            expectedPages = runCatching {
-                SpiderInfo.readHeader(dir.child(SpiderInfo.SPIDER_INFO_FILENAME))?.pages
-            }.getOrNull()?.takeIf { it > 0 } ?: 0
-        }
-        if (expectedPages <= 0) {
-            expectedPages = runCatching {
-                platform.repositories.downloads().get(item.gid)?.pages
-            }.getOrNull()?.takeIf { it > 0 } ?: 0
-        }
-        if (expectedPages > 0) {
-            for (index in 0 until expectedPages) {
-                if (SpiderDen.findImageFile(dir, index) == null) return true
-            }
-            return false
-        }
-
-        val children = dir.children() ?: return true
-        return children.none { child ->
-            SpiderDen.SUPPORT_IMAGE_EXTENSIONS.any { extension ->
-                child.name().endsWith(extension, ignoreCase = true)
-            }
-        }
-    }
-
     fun redownloadLibraryItemsReverse(items: List<LibraryItem>) {
-        val candidates = items.filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
-        if (candidates.isEmpty()) {
-            libraryState = libraryState.copy(message = "归档条目不能重下")
-            return
-        }
-        val skipped = items.size - candidates.size
         scope.launch {
-            val queued = withContext(Dispatchers.IO) {
+            val result = withContext(Dispatchers.IO) {
                 val platform = DesktopBootstrap.get()
                 val engine = engine()
                 var count = 0
-                for (item in candidates) {
+                var noLocalImages = 0
+                var archived = 0
+                for (item in items) {
+                    if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD) {
+                        archived++
+                        continue
+                    }
+                    if (!hasLocalLibraryImages(item)) {
+                        noLocalImages++
+                        continue
+                    }
                     val targetOrigin = !isLibraryOrigin(item)
                     val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
                     dir?.children()?.forEach { child ->
@@ -2751,11 +2755,14 @@ class MainViewModel {
                     platform.repositories.library().upsert(item)
                     count++
                 }
-                count
+                Triple(count, noLocalImages, archived)
             }
             libraryState = libraryState.copy(
-                message = "已按各自当前档位反向重下：$queued 项" +
-                    if (skipped > 0) "，跳过 $skipped 个归档" else "",
+                message = buildString {
+                    append("已按各自当前档位反向重下：${result.first} 项")
+                    if (result.second > 0) append("，跳过无本地图片 ${result.second} 项")
+                    if (result.third > 0) append("，跳过归档 ${result.third} 项")
+                },
             )
             refreshDownloads()
         }
@@ -2782,12 +2789,25 @@ class MainViewModel {
                 }
                 val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
                 if (logLoaded) logger.info("downloads loaded: {} items", items.size)
+                var finishedIds: Set<Long> = emptySet()
                 withContext(Dispatchers.Swing) {
                     downloadsState = DownloadsUiState(loading = false, items = items)
                     downloadLabels = labels
                     downloadQueueOrder = queue
+                    val currentActive = items.asSequence()
+                        .filter { it.state != DownloadInfo.STATE_FINISH }
+                        .map { it.gid }
+                        .toSet()
+                    finishedIds = activeDownloadIds - currentActive
+                    activeDownloadIds = currentActive
                     currentDetailGid?.let { gid ->
                         detailDownload = items.firstOrNull { it.gid == gid }
+                    }
+                }
+                if (finishedIds.isNotEmpty()) {
+                    logger.info("downloads finished; refreshing library: {}", finishedIds)
+                    withContext(Dispatchers.Swing) {
+                        if (route == Route.Library) loadLibrary()
                     }
                 }
                 // 已完成的任务不在下载页展示，无需为几千条历史记录逐张解析图片。

@@ -28,6 +28,10 @@ private val TrayIcon = object : Painter() {
 }
 
 fun main(args: Array<String>) {
+    if (!DesktopSingleInstance.acquire()) {
+        showAlreadyRunningMessage()
+        return
+    }
     DesktopBootstrap.init(args)
     application {
         var visible by remember { mutableStateOf(true) }

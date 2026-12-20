@@ -246,6 +246,7 @@ private fun LibraryCard(
     onRemove: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
+    val missingLocalImages = item.gid in viewModel.libraryState.missingLocalIds
     Card(Modifier.fillMaxWidth()) {
         Column {
             Row(
@@ -320,11 +321,27 @@ private fun LibraryCard(
                 }
                 if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
                     Button(
-                        onClick = { viewModel.completeLibraryItem(item) },
+                        onClick = {
+                            if (missingLocalImages) {
+                                viewModel.completeLibraryItem(item)
+                            } else {
+                                viewModel.redownloadLibraryItem(item)
+                            }
+                        },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("补全下载", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (missingLocalImages) {
+                                "补全下载"
+                            } else if (viewModel.isLibraryOrigin(item)) {
+                                "下载1280px"
+                            } else {
+                                "下载原图"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 TextButton(
