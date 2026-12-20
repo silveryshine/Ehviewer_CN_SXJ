@@ -556,6 +556,7 @@ private fun GalleryDetailPane(viewModel: MainViewModel, info: GalleryInfo) {
                         "下载中 ${download?.downloaded ?: 0}/${download?.total ?: 0}"
                     downloadState == DownloadInfo.STATE_DOWNLOAD -> "下载中"
                     downloadState == DownloadInfo.STATE_WAIT -> "等待中"
+                    downloadState == DownloadInfo.STATE_PAUSED -> "已暂停"
                     downloadState == DownloadInfo.STATE_FINISH -> "已下载"
                     downloadState == DownloadInfo.STATE_FAILED -> "重试下载"
                     downloadState == DownloadInfo.STATE_UPDATE -> "更新"

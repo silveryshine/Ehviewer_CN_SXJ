@@ -228,10 +228,11 @@ public final class DownloadEngine implements AutoCloseable {
             return;
         }
         task.stop = true;
+        task.paused = true;
         if (task.queen != null) {
             task.queen.cancel();
         }
-        task.info.state = DownloadInfo.STATE_WAIT;
+        task.info.state = DownloadInfo.STATE_PAUSED;
         mRepositories.downloads().upsert(task.info);
         notifyChanged();
     }
@@ -247,6 +248,7 @@ public final class DownloadEngine implements AutoCloseable {
             mTasks.put(gid, task);
         }
         task.stop = false;
+        task.paused = false;
         task.info.state = DownloadInfo.STATE_WAIT;
         mRepositories.downloads().upsert(task.info);
         mQueue.offer(gid);
@@ -351,7 +353,9 @@ public final class DownloadEngine implements AutoCloseable {
                 }
             });
             if (task.stop) {
-                task.info.state = DownloadInfo.STATE_WAIT;
+                task.info.state = task.paused
+                        ? DownloadInfo.STATE_PAUSED
+                        : DownloadInfo.STATE_WAIT;
             } else if (task.failed.get() > 0 ||
                     (task.info.pages <= 0 && task.downloaded.get() == 0)) {
                 task.info.state = DownloadInfo.STATE_FAILED;
@@ -430,6 +434,9 @@ public final class DownloadEngine implements AutoCloseable {
         mWorker.shutdownNow();
         for (Task task : mTasks.values()) {
             task.stop = true;
+            if (!task.paused && task.info.state == DownloadInfo.STATE_DOWNLOAD) {
+                task.info.state = DownloadInfo.STATE_WAIT;
+            }
             if (task.queen != null) {
                 task.queen.cancel();
             }
@@ -444,6 +451,7 @@ public final class DownloadEngine implements AutoCloseable {
         final AtomicInteger failed = new AtomicInteger();
         volatile SpiderQueen queen;
         volatile boolean stop;
+        volatile boolean paused;
         volatile long lastPersist;
 
         Task(DownloadInfo info, boolean originImage) {

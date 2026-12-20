@@ -1975,9 +1975,28 @@ class MainViewModel {
         if (state.index != index) {
             readerState = state.copy(index = index)
         }
-        scope.launch(Dispatchers.IO) {
-            DesktopBootstrap.get().repositories.library()
-                .updateProgress(state.info.gid, index, System.currentTimeMillis())
+        val gid = state.info.gid
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                val library = DesktopBootstrap.get().repositories.library()
+                library.updateProgress(gid, index, System.currentTimeMillis())
+                library.get(gid)
+            }
+            if (updated != null) {
+                withContext(Dispatchers.Swing) {
+                    val current = libraryState.items.firstOrNull { it.gid == gid }
+                    if (current != null && updated.lastReadTime >= current.lastReadTime) {
+                        libraryState = libraryState.copy(
+                            items = libraryState.items.map { item ->
+                                if (item.gid == gid) updated else item
+                            }
+                        )
+                        if (libraryDetailItem?.gid == gid) {
+                            libraryDetailItem = updated
+                        }
+                    }
+                }
+            }
         }
         if (archiveProgressKey != null) {
             return
@@ -2726,7 +2745,10 @@ class MainViewModel {
                         continue
                     }
                     val state = downloadStates[item.gid]?.state
-                    if (state == DownloadInfo.STATE_WAIT || state == DownloadInfo.STATE_DOWNLOAD) {
+                    if (state == DownloadInfo.STATE_WAIT ||
+                        state == DownloadInfo.STATE_DOWNLOAD ||
+                        state == DownloadInfo.STATE_PAUSED
+                    ) {
                         active++
                         continue
                     }
@@ -3163,7 +3185,11 @@ class MainViewModel {
             withContext(Dispatchers.IO) {
                 val engine = engine()
                 downloadsState.items
-                    .filter { it.state == DownloadInfo.STATE_DOWNLOAD || it.state == DownloadInfo.STATE_WAIT }
+                    .filter {
+                        it.state == DownloadInfo.STATE_DOWNLOAD ||
+                            it.state == DownloadInfo.STATE_WAIT ||
+                            it.state == DownloadInfo.STATE_PAUSED
+                    }
                     .forEach { engine.pause(it.gid) }
             }
             refreshDownloads()
@@ -3175,7 +3201,11 @@ class MainViewModel {
             withContext(Dispatchers.IO) {
                 val engine = engine()
                 downloadsState.items
-                    .filter { it.state == DownloadInfo.STATE_WAIT || it.state == DownloadInfo.STATE_FAILED }
+                    .filter {
+                        it.state == DownloadInfo.STATE_WAIT ||
+                            it.state == DownloadInfo.STATE_FAILED ||
+                            it.state == DownloadInfo.STATE_PAUSED
+                    }
                     .forEach { engine.resume(it.gid) }
             }
             refreshDownloads()

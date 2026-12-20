@@ -96,7 +96,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "下载任务 · ${active.size} 进行中 · ${recentFinished.size} 最近完成",
+                "下载任务 · ${active.size} 未完成 · ${recentFinished.size} 最近完成",
                 style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.weight(1f))
@@ -170,7 +170,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
             ) {
                 if (active.isNotEmpty()) {
                     item(key = "active-downloads-header") {
-                        SectionHeader("正在下载")
+                        SectionHeader("未完成下载")
                     }
                     items(active, key = { "active-${it.gid}" }) { info ->
                         DownloadRow(
@@ -349,11 +349,9 @@ private fun DownloadRow(
                     Button(onClick = { viewModel.pauseDownload(info.gid) }) { Text("暂停") }
                 }
 
-                DownloadInfo.STATE_WAIT -> {
-                    Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
-                }
-
-                DownloadInfo.STATE_FAILED -> {
+                DownloadInfo.STATE_WAIT,
+                DownloadInfo.STATE_FAILED,
+                DownloadInfo.STATE_PAUSED -> {
                     Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
                 }
 
@@ -461,6 +459,7 @@ private fun stateText(state: Int): String = when (state) {    DownloadInfo.STATE
     DownloadInfo.STATE_FAILED -> "失败"
     DownloadInfo.STATE_UPDATE -> "可更新"
     DownloadInfo.GOTO_NEW -> "新版本"
+    DownloadInfo.STATE_PAUSED -> "已暂停"
     else -> "未知($state)"
 }
 

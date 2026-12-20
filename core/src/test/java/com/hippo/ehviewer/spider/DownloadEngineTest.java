@@ -134,6 +134,37 @@ public class DownloadEngineTest {
     }
 
     @Test
+    public void pauseIsVisibleAndCanBeResumed() throws Exception {
+        GalleryInfo info = gallery(87L, "pause and resume");
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1);
+        try {
+            engine.enqueue(info, "test");
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+
+            engine.pause(87L);
+            assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(87L).state);
+
+            fetcher.release.countDown();
+            Thread.sleep(300);
+            assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(87L).state);
+
+            engine.resume(87L);
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < deadline &&
+                    downloads.get(87L).state != DownloadInfo.STATE_FINISH) {
+                Thread.sleep(50);
+            }
+            assertEquals(DownloadInfo.STATE_FINISH, downloads.get(87L).state);
+        } finally {
+            fetcher.release.countDown();
+            engine.close();
+        }
+    }
+
+    @Test
     public void downloadsQueuedGalleryAndWritesFinishState() throws Exception {
         GalleryInfo info = new GalleryInfo();
         info.gid = 42L;
