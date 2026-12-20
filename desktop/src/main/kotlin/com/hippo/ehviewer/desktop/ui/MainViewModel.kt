@@ -50,6 +50,7 @@ import com.hippo.ehviewer.desktop.archive.ArchiveTask
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.DownloadRateLimiter
 import com.hippo.ehviewer.spider.SpiderDen
@@ -62,6 +63,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -75,6 +77,7 @@ import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -373,6 +376,8 @@ class MainViewModel {
     )
 
     private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private var resolutionScanJob: Job? = null
+    private var libraryProbeJob: Job? = null
 
     private var currentDetailGid: Long? = null
 
@@ -2304,40 +2309,91 @@ class MainViewModel {
         route = Route.Library
         libraryState = libraryState.copy(loading = true, error = null)
         scope.launch {
-            val repos = DesktopBootstrap.get().repositories
-            val loaded = withContext(Dispatchers.IO) {
-                syncFinishedDownloadsToLibrary(repos)
-                val list = repos.library().getAll()
-                val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
-                val labels = repos.downloads().getLabels().mapNotNull { it.label }
-                Triple(list, tags, labels)
-            }
-            withContext(Dispatchers.Swing) {
-                libraryState = libraryState.copy(
-                    loading = false,
-                    items = loaded.first,
-                    tags = loaded.second,
-                    error = null,
-                )
-                downloadLabels = loaded.third
-            }
-            // 探测图片模式需要访问远程信息，放到后台，避免网络慢时阻塞本地库显示。
-            scope.launch(Dispatchers.IO) {
+            try {
                 val repos = DesktopBootstrap.get().repositories
-                for (item in loaded.first) {
-                    if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
-                        item.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN
-                    ) {
-                        val resolution = runCatching { probeResolution(item) }.getOrNull() ?: continue
-                        val width = resolution.substringBefore('×').toIntOrNull() ?: continue
-                        item.imageMode = if (width > 1280) {
-                            DownloadInfo.IMAGE_MODE_ORIGIN
-                        } else {
-                            DownloadInfo.IMAGE_MODE_NORMAL
-                        }
-                        repos.library().upsert(item)
+                val loaded = withContext(Dispatchers.IO) {
+                    // Importing thousands of finished downloads used to issue one
+                    // auto-commit per library row, which took tens of seconds.
+                    repos.inTransaction {
+                        syncFinishedDownloadsToLibrary(repos)
                     }
+                    val list = repos.library().getAll()
+                    val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
+                    val labels = repos.downloads().getLabels().mapNotNull { it.label }
+                    Triple(list, tags, labels)
                 }
+                withContext(Dispatchers.Swing) {
+                    libraryState = libraryState.copy(
+                        loading = false,
+                        items = loaded.first,
+                        tags = loaded.second,
+                        error = null,
+                    )
+                    downloadLabels = loaded.third
+                }
+                logger.info("library loaded: {} items", loaded.first.size)
+                // 探测图片模式只需逐条读取本地首页头信息，放在后台并批量提交，
+                // 不再阻塞列表显示，也不为每一行单独 fsync。
+                libraryProbeJob?.cancel()
+                libraryProbeJob = scope.launch(Dispatchers.IO) {
+                    probeUnknownLibraryModes(repos, loaded.first)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error("library load failed", e)
+                withContext(Dispatchers.Swing) {
+                    libraryState = libraryState.copy(
+                        loading = false,
+                        error = "加载本地库失败：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun probeUnknownLibraryModes(
+        repos: SqliteRepositories,
+        items: List<LibraryItem>,
+    ) {
+        val pendingWrites = ArrayList<LibraryItem>()
+        fun flush() {
+            if (pendingWrites.isEmpty()) return
+            val batch = ArrayList(pendingWrites)
+            pendingWrites.clear()
+            repos.inTransaction {
+                for (item in batch) {
+                    repos.library().upsert(item)
+                }
+            }
+        }
+        try {
+            for (item in items) {
+                coroutineContext.ensureActive()
+                if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD ||
+                    item.imageMode != DownloadInfo.IMAGE_MODE_UNKNOWN
+                ) {
+                    continue
+                }
+                val resolution = runCatching { probeResolution(item) }.getOrNull() ?: continue
+                val width = resolution.substringBefore('×').toIntOrNull() ?: continue
+                item.imageMode = if (width > 1280) {
+                    DownloadInfo.IMAGE_MODE_ORIGIN
+                } else {
+                    DownloadInfo.IMAGE_MODE_NORMAL
+                }
+                pendingWrites.add(item)
+                if (pendingWrites.size >= 64) {
+                    flush()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("library image-mode probe failed", e)
+        } finally {
+            runCatching { flush() }.onFailure {
+                logger.warn("library image-mode persist failed", it)
             }
         }
     }
@@ -2596,48 +2652,75 @@ class MainViewModel {
         }
     }
 
-    fun loadDownloads() {        route = Route.Downloads
+    fun loadDownloads() {
+        route = Route.Downloads
         downloadsState = downloadsState.copy(loading = true, error = null)
+        reloadDownloads(logLoaded = true)
+    }
+
+    fun refreshDownloads() {
+        reloadDownloads(logLoaded = false)
+    }
+
+    private fun reloadDownloads(logLoaded: Boolean) {
         scope.launch {
-            val items = withContext(Dispatchers.IO) {
-                engine().getAll()
-            }
-            val labels = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
-            }
-            val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
-            val resolutions = resolveResolutions(items)
-            logger.info("downloads loaded: {} items", items.size)
-            withContext(Dispatchers.Swing) {
-                downloadsState = DownloadsUiState(loading = false, items = items)
-                downloadLabels = labels
-                downloadQueueOrder = queue
-                downloadResolutions = resolutions
-                currentDetailGid?.let { gid ->
-                    detailDownload = items.firstOrNull { it.gid == gid }
+            try {
+                val items = withContext(Dispatchers.IO) {
+                    engine().getAll()
+                }
+                val labels = withContext(Dispatchers.IO) {
+                    DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
+                }
+                val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
+                if (logLoaded) logger.info("downloads loaded: {} items", items.size)
+                withContext(Dispatchers.Swing) {
+                    downloadsState = DownloadsUiState(loading = false, items = items)
+                    downloadLabels = labels
+                    downloadQueueOrder = queue
+                    currentDetailGid?.let { gid ->
+                        detailDownload = items.firstOrNull { it.gid == gid }
+                    }
+                }
+                // 已完成的任务不在下载页展示，无需为几千条历史记录逐张解析图片。
+                scheduleResolutionScan(items.filter { it.state != DownloadInfo.STATE_FINISH })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error("load downloads failed", e)
+                withContext(Dispatchers.Swing) {
+                    downloadsState = downloadsState.copy(
+                        loading = false,
+                        error = "加载下载列表失败：${e.message ?: e.javaClass.simpleName}",
+                    )
                 }
             }
         }
     }
 
-    fun refreshDownloads() {
-        scope.launch {
-            val items = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().getAll()
-            }
-            val labels = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.downloads().getLabels().mapNotNull { it.label }
-            }
-            val queue = withContext(Dispatchers.IO) { engine().getQueueOrder() }
-            val resolutions = resolveResolutions(items)
-            withContext(Dispatchers.Swing) {
-                downloadsState = DownloadsUiState(loading = false, items = items)
-                downloadLabels = labels
-                downloadQueueOrder = queue
-                downloadResolutions = resolutions
-                currentDetailGid?.let { gid ->
-                    detailDownload = items.firstOrNull { it.gid == gid }
+    private fun scheduleResolutionScan(items: List<DownloadInfo>) {
+        if (resolutionScanJob?.isActive == true) return
+        val pending = items.filter { !resolutionCache.containsKey(it.gid) }
+        if (pending.isEmpty()) return
+        resolutionScanJob = scope.launch {
+            try {
+                var sincePublish = 0
+                for (info in pending) {
+                    ensureActive()
+                    val value = probeResolution(info) ?: continue
+                    resolutionCache[info.gid] = value
+                    sincePublish++
+                    if (sincePublish >= 32) {
+                        sincePublish = 0
+                        withContext(Dispatchers.Swing) {
+                            downloadResolutions = HashMap(resolutionCache)
+                        }
+                    }
                 }
+                withContext(Dispatchers.Swing) {
+                    downloadResolutions = HashMap(resolutionCache)
+                }
+            } catch (e: CancellationException) {
+                throw e
             }
         }
     }
