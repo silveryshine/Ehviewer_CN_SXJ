@@ -95,9 +95,19 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
                 Button(onClick = { viewModel.redownloadLibraryItem(item) }) {
                     Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
                 }
+                Button(onClick = { viewModel.completeLibraryItem(item) }) {
+                    Text("补全下载")
+                }
             }
             TextButton(onClick = { viewModel.requestLibraryLabel(listOf(item)) }) { Text("修改标签") }
             TextButton(onClick = { showRemove = true }) { Text("移出库") }
+        }
+        if (downloadSource) {
+            Text(
+                "“补全下载”按设置中的默认下载分辨率，只补缺失页面；“下载原图/下载1280px”会清除现有文件并按相反档位重下。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         if (!item.token.isNullOrBlank()) {

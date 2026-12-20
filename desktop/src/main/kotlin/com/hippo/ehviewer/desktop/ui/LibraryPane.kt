@@ -52,7 +52,7 @@ private data class RemoveLibraryRequest(
 fun LibraryPane(viewModel: MainViewModel) {
     val state = viewModel.libraryState
     var query by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(LibrarySort.LAST_READ) }
+    var sort by remember { mutableStateOf(LibrarySort.ADDED) }
     var labelFilter by remember { mutableStateOf("全部") }
     var selectionMode by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -146,6 +146,10 @@ fun LibraryPane(viewModel: MainViewModel) {
                     enabled = chosen.isNotEmpty(),
                     onClick = { viewModel.redownloadLibraryItemsReverse(chosen) },
                 ) { Text("批量反向重下") }
+                Button(
+                    enabled = chosen.isNotEmpty(),
+                    onClick = { viewModel.completeLibraryDownloads(chosen) },
+                ) { Text("批量补全下载") }
                 Button(
                     enabled = chosen.isNotEmpty(),
                     onClick = { removeRequest = RemoveLibraryRequest(chosen, defaultDeleteFiles = true) },
@@ -316,15 +320,11 @@ private fun LibraryCard(
                 }
                 if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
                     Button(
-                        onClick = { viewModel.redownloadLibraryItem(item) },
+                        onClick = { viewModel.completeLibraryItem(item) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(
-                            if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text("补全下载", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 TextButton(

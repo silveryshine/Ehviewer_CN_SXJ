@@ -207,6 +207,14 @@ data class LibraryUiState(
     val tags: Map<Long, List<String>> = emptyMap(),
 )
 
+private data class LibraryCompletionOutcome(
+    val queued: Int,
+    val complete: Int,
+    val active: Int,
+    val archived: Int,
+    val originImage: Boolean,
+)
+
 data class ReaderPage(val index: Int, val file: StorageRef?, val archiveEntry: String? = null)
 
 enum class ReaderFitMode(val label: String) {
@@ -2610,6 +2618,107 @@ class MainViewModel {
 
     fun isLibraryOrigin(item: LibraryItem): Boolean =
         item.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN
+
+    /**
+     * Queues only missing pages, leaving already downloaded page files in
+     * place. The engine's two-argument enqueue applies the download resolution
+     * selected in Settings (1280px or original).
+     */
+    fun completeLibraryItem(item: LibraryItem) {
+        completeLibraryDownloads(listOf(item))
+    }
+
+    fun completeLibraryDownloads(items: List<LibraryItem>) {
+        if (items.isEmpty()) return
+        scope.launch {
+            libraryState = libraryState.copy(message = "正在检查缺失文件…")
+            val outcome = withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val engine = engine()
+                val downloadStates = engine.getAll().associateBy { it.gid }
+                var queued = 0
+                var complete = 0
+                var active = 0
+                var archived = 0
+                for (item in items) {
+                    if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD) {
+                        archived++
+                        continue
+                    }
+                    val state = downloadStates[item.gid]?.state
+                    if (state == DownloadInfo.STATE_WAIT || state == DownloadInfo.STATE_DOWNLOAD) {
+                        active++
+                        continue
+                    }
+                    if (!isLibraryDownloadIncomplete(item)) {
+                        complete++
+                        continue
+                    }
+                    val origin = CoreSettings.getDownloadOriginImage()
+                    // Two-argument enqueue intentionally uses the configured
+                    // default resolution instead of the item's old mode.
+                    engine.enqueue(item, item.label ?: "default")
+                    item.imageMode = if (origin) {
+                        DownloadInfo.IMAGE_MODE_ORIGIN
+                    } else {
+                        DownloadInfo.IMAGE_MODE_NORMAL
+                    }
+                    platform.repositories.library().upsert(item)
+                    queued++
+                }
+                LibraryCompletionOutcome(
+                    queued = queued,
+                    complete = complete,
+                    active = active,
+                    archived = archived,
+                    originImage = CoreSettings.getDownloadOriginImage(),
+                )
+            }
+            val resolution = if (outcome.originImage) "原图" else "1280px"
+            libraryState = libraryState.copy(
+                message = buildString {
+                    append("补全下载（默认 $resolution）：已加入 ${outcome.queued} 项")
+                    if (outcome.complete > 0) append("，文件已完整 ${outcome.complete} 项")
+                    if (outcome.active > 0) append("，已在下载队列 ${outcome.active} 项")
+                    if (outcome.archived > 0) append("，跳过归档 ${outcome.archived} 项")
+                },
+            )
+            refreshDownloads()
+        }
+    }
+
+    private fun isLibraryDownloadIncomplete(item: LibraryItem): Boolean {
+        val platform = DesktopBootstrap.get()
+        val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
+            ?: item.sourcePath?.let { platform.storage().downloadDir().child(it) }
+            ?: return true
+        if (!dir.exists() || !dir.isDirectory()) return true
+
+        var expectedPages = item.pages
+        if (expectedPages <= 0) {
+            expectedPages = runCatching {
+                SpiderInfo.readHeader(dir.child(SpiderInfo.SPIDER_INFO_FILENAME))?.pages
+            }.getOrNull()?.takeIf { it > 0 } ?: 0
+        }
+        if (expectedPages <= 0) {
+            expectedPages = runCatching {
+                platform.repositories.downloads().get(item.gid)?.pages
+            }.getOrNull()?.takeIf { it > 0 } ?: 0
+        }
+        if (expectedPages > 0) {
+            for (index in 0 until expectedPages) {
+                if (SpiderDen.findImageFile(dir, index) == null) return true
+            }
+            return false
+        }
+
+        val children = dir.children() ?: return true
+        return children.none { child ->
+            SpiderDen.SUPPORT_IMAGE_EXTENSIONS.any { extension ->
+                child.name().endsWith(extension, ignoreCase = true)
+            }
+        }
+    }
 
     fun redownloadLibraryItemsReverse(items: List<LibraryItem>) {
         val candidates = items.filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }

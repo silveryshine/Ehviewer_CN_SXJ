@@ -45,6 +45,7 @@ import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
@@ -73,6 +74,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var filterRevision by remember { mutableStateOf(0) }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
+    var dataDirMessage by remember { mutableStateOf<String?>(null) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
     var speedLimitKbps by remember {
         mutableStateOf((CoreSettings.getDownloadSpeedLimit() / 1024L).toInt())
@@ -454,16 +456,32 @@ fun SettingsPane(viewModel: MainViewModel) {
                 val selected = chooseDirectory("选择应用数据目录")?.toPath()
                     ?.toAbsolutePath()?.normalize() ?: return@Button
                 scope.launch {
-                    message = "正在设置应用数据目录…"
+                    dataDirMessage = "正在设置应用数据目录…"
                     val result = withContext(Dispatchers.IO) {
                         runCatching { switchDesktopDataDirectory(platform, selected) }
                     }
-                    message = result.fold(
+                    result.onSuccess {
+                        LoggerFactory.getLogger("EhViewer.UI").info(
+                            "data directory switch saved: target={} current={}",
+                            selected,
+                            platform.configDirectory,
+                        )
+                    }.onFailure {
+                        LoggerFactory.getLogger("EhViewer.UI").error(
+                            "data directory switch failed: target={}",
+                            selected,
+                            it,
+                        )
+                    }
+                    dataDirMessage = result.fold(
                         onSuccess = { "$it\n新目录：$selected" },
                         onFailure = { "设置应用数据目录失败：${it.message ?: it.javaClass.simpleName}" },
                     )
                 }
             }) { Text("更改应用数据目录") }
+            dataDirMessage?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+            }
         }
 
         SettingsSection("标签翻译") {
