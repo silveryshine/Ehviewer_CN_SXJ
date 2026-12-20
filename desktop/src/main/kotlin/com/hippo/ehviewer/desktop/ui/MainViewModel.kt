@@ -2490,6 +2490,12 @@ class MainViewModel {
                     existing.imageMode = info.imageMode
                     changed = true
                 }
+                val knownPages = if (info.pages > 0) info.pages else info.downloaded
+                if (knownPages > 0 && existing.pages <= 0) {
+                    existing.pages = knownPages
+                    existing.total = maxOf(existing.total, knownPages)
+                    changed = true
+                }
                 if (changed) {
                     repos.library().upsert(existing)
                 }
@@ -2505,8 +2511,9 @@ class MainViewModel {
                 uploader = info.uploader
                 rating = info.rating
                 simpleLanguage = info.simpleLanguage
-                pages = info.pages
-                total = info.pages
+                val knownPages = if (info.pages > 0) info.pages else info.downloaded
+                pages = knownPages
+                total = knownPages
                 sourceType = LibraryItem.SOURCE_DOWNLOAD
                 sourcePath = dirnames[info.gid]
                 downloadDirname = sourcePath

@@ -84,13 +84,21 @@ fun DownloadsPane(viewModel: MainViewModel) {
             )
     }
     val active = filtered.filter { it.state != DownloadInfo.STATE_FINISH }
+    val recentFinished = filtered.filter {
+        it.state == DownloadInfo.STATE_FINISH &&
+            it.downloaded > 0 &&
+            it.time >= System.currentTimeMillis() - 24L * 60 * 60 * 1000
+    }.take(50)
 
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("下载任务 · ${active.size}", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "下载任务 · ${active.size} 进行中 · ${recentFinished.size} 最近完成",
+                style = MaterialTheme.typography.titleMedium,
+            )
             Spacer(Modifier.weight(1f))
             Button(onClick = viewModel::loadLibrary) { Text("本地库") }
             Spacer(Modifier.width(8.dp))
@@ -152,7 +160,7 @@ fun DownloadsPane(viewModel: MainViewModel) {
                 Text("没有进行中的下载任务。已完成的画廊在“本地库”。")
             }
 
-            active.isEmpty() -> CenterBox {
+            active.isEmpty() && recentFinished.isEmpty() -> CenterBox {
                 Text("没有进行中的下载任务。已完成的画廊在“本地库”。")
             }
 
@@ -160,13 +168,31 @@ fun DownloadsPane(viewModel: MainViewModel) {
                 Modifier.fillMaxSize().padding(horizontal = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(active, key = { it.gid }) { info ->
-                    DownloadRow(
-                        info,
-                        viewModel,
-                        viewModel.downloadResolutions[info.gid],
-                        viewModel.downloadQueueOrder.indexOf(info.gid).takeIf { it >= 0 },
-                    ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
+                if (active.isNotEmpty()) {
+                    item(key = "active-downloads-header") {
+                        SectionHeader("正在下载")
+                    }
+                    items(active, key = { "active-${it.gid}" }) { info ->
+                        DownloadRow(
+                            info,
+                            viewModel,
+                            viewModel.downloadResolutions[info.gid],
+                            viewModel.downloadQueueOrder.indexOf(info.gid).takeIf { it >= 0 },
+                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
+                    }
+                }
+                if (recentFinished.isNotEmpty()) {
+                    item(key = "recent-finished-header") {
+                        SectionHeader("近期完成（最近 24 小时）")
+                    }
+                    items(recentFinished, key = { "finished-${it.gid}" }) { info ->
+                        DownloadRow(
+                            info,
+                            viewModel,
+                            viewModel.downloadResolutions[info.gid],
+                            null,
+                        ) { target, origin -> redownloadTarget = RedownloadTarget(target, origin) }
+                    }
                 }
             }
         }
@@ -337,6 +363,15 @@ private fun DownloadRow(
                     Spacer(Modifier.width(6.dp))
                     Button(onClick = { onRedownload(info, !currentOrigin) }) {
                         Text(if (currentOrigin) "下载1280px" else "下载原图")
+                    }
+                }
+
+                else -> {
+                    // Imported records can have STATE_NONE or an update/new
+                    // marker but no active task. Keep them actionable instead
+                    // of rendering a row with no download button.
+                    Button(onClick = { viewModel.resumeDownload(info.gid) }) {
+                        Text("下载")
                     }
                 }
             }

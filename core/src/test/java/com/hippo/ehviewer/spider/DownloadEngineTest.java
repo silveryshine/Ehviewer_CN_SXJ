@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.spider;
 
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
 import com.hippo.ehviewer.client.parser.GalleryPageParser;
 import com.hippo.ehviewer.core.platform.Storage;
@@ -36,6 +37,65 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class DownloadEngineTest {
+
+    @Test
+    public void fetchesDetailBeforeDownloadingWhenPageCountIsUnknown() throws Exception {
+        GalleryInfo info = new GalleryInfo();
+        info.gid = 84L;
+        info.token = "detail-token";
+        info.title = "unknown page count";
+        info.pages = 0;
+
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        FakeFetcher fetcher = new FakeFetcher();
+        fetcher.detailPages = 2;
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 2);
+        engine.enqueue(info, "test");
+
+        DownloadInfo state = null;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            state = downloads.get(84L);
+            if (state != null && state.state == DownloadInfo.STATE_FINISH) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        engine.close();
+
+        assertEquals(DownloadInfo.STATE_FINISH, state.state);
+        assertEquals(2, state.pages);
+        assertEquals(2, state.downloaded);
+    }
+
+    @Test
+    public void doesNotMarkZeroPageTaskAsFinished() throws Exception {
+        GalleryInfo info = new GalleryInfo();
+        info.gid = 85L;
+        info.token = "missing-pages-token";
+        info.title = "no pages";
+        info.pages = 0;
+
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), new FakeFetcher(), 1);
+        engine.enqueue(info, "test");
+
+        DownloadInfo state = null;
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline) {
+            state = downloads.get(85L);
+            if (state != null && state.state == DownloadInfo.STATE_FAILED) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        engine.close();
+
+        assertEquals(DownloadInfo.STATE_FAILED, state.state);
+        assertEquals(0, state.downloaded);
+    }
 
     @Test
     public void downloadsQueuedGalleryAndWritesFinishState() throws Exception {
@@ -157,6 +217,7 @@ public class DownloadEngineTest {
 
     private static class FakeFetcher implements PageFetcher {
         final List<String> imageCalls = Collections.synchronizedList(new ArrayList<>());
+        int detailPages = 0;
 
         @Override
         public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {
@@ -166,8 +227,14 @@ public class DownloadEngineTest {
         }
 
         @Override
-        public com.hippo.ehviewer.client.data.GalleryDetail fetchDetail(String detailUrl) {
-            return null;
+        public GalleryDetail fetchDetail(String detailUrl) {
+            if (detailPages <= 0) {
+                return null;
+            }
+            GalleryDetail detail = new GalleryDetail();
+            detail.pages = detailPages;
+            detail.title = "fetched detail";
+            return detail;
         }
 
         @Override

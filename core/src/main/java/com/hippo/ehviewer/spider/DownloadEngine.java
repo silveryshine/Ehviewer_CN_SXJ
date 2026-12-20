@@ -2,6 +2,7 @@ package com.hippo.ehviewer.spider;
 
 import com.hippo.ehviewer.client.data.GalleryDetail;
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.core.log.Logs;
 import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
@@ -301,6 +302,27 @@ public final class DownloadEngine implements AutoCloseable {
                 : DownloadInfo.IMAGE_MODE_NORMAL;
         long start = System.currentTimeMillis();
         try {
+            if (task.info.pages <= 0) {
+                int knownPages = task.queen.getPages();
+                if (knownPages > 0) {
+                    task.info.pages = knownPages;
+                    task.info.total = Math.max(task.info.total, knownPages);
+                } else {
+                    try {
+                        GalleryDetail detail = mFetcher.fetchDetail(
+                                EhUrl.getGalleryDetailUrl(task.info.gid, task.info.token));
+                        if (detail != null && detail.pages > 0) {
+                            task.info.pages = detail.pages;
+                            task.info.total = Math.max(task.info.total, detail.pages);
+                            task.queen.setDetail(detail);
+                            persist(task);
+                            notifyChanged();
+                        }
+                    } catch (Throwable e) {
+                        Logs.w(TAG, "Can't fetch gallery detail for page count: " + task.info.gid, e);
+                    }
+                }
+            }
             task.queen.downloadAll(new SpiderQueen.DownloadListener() {
                 @Override
                 public void onPageSuccess(int index, int total, StorageRef file) {
@@ -328,7 +350,8 @@ public final class DownloadEngine implements AutoCloseable {
             });
             if (task.stop) {
                 task.info.state = DownloadInfo.STATE_WAIT;
-            } else if (task.failed.get() > 0) {
+            } else if (task.failed.get() > 0 ||
+                    (task.info.pages <= 0 && task.downloaded.get() == 0)) {
                 task.info.state = DownloadInfo.STATE_FAILED;
             } else {
                 task.info.state = DownloadInfo.STATE_FINISH;
