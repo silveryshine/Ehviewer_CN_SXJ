@@ -2230,6 +2230,12 @@ class MainViewModel {
                 val number = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
                 ReaderPage(number - 1, file)
             }
+            .groupBy { it.index }
+            .values.map { copies ->
+                // A repaired page can have a different extension from the damaged original.
+                if (copies.size == 1) copies.first()
+                else copies.firstOrNull { it.file?.isCompleteImage == true } ?: copies.first()
+            }
             .sortedBy { it.index }
     }
 
@@ -2426,7 +2432,7 @@ class MainViewModel {
                 coroutineContext.ensureActive()
                 if (generation != libraryScanGeneration) return
                 val scan = runCatching {
-                    scanLocalLibraryItem(item, downloadInfos[item.gid])
+                    scanLocalLibraryItem(item, downloadInfos[item.gid], reuseVerifiedPages = true)
                 }.getOrNull()
                 if (scan != null) {
                     if (scan.needsCompletion) missing.add(item.gid) else missing.remove(item.gid)
@@ -2485,30 +2491,44 @@ class MainViewModel {
         }
     }
 
-    private fun scanLocalLibraryItem(item: LibraryItem, downloadInfo: DownloadInfo?): LibraryLocalScan {
+    private fun scanLocalLibraryItem(
+        item: LibraryItem,
+        downloadInfo: DownloadInfo?,
+        reuseVerifiedPages: Boolean = false,
+    ): LibraryLocalScan {
         val platform = DesktopBootstrap.get()
         val storage = platform.storage()
         val knownPages = maxOf(item.pages, downloadInfo?.pages ?: 0).coerceAtLeast(0)
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
             ?: item.sourcePath?.let { storage.downloadDir().child(it) }
-        val presentPages = HashSet<Int>()
+        val cached = libraryScanCache[item.gid]
+        val children: List<StorageRef>
         val fingerprint = StringBuilder()
         if (dir == null || !dir.exists() || !dir.isDirectory()) {
+            children = emptyList()
             fingerprint.append("missing|").append(item.sourcePath.orEmpty()).append('|').append(knownPages)
         } else {
-            val children = (dir.children() ?: emptyArray())
+            children = (dir.children() ?: emptyArray())
                 .filter { !it.isDirectory() }
                 .sortedBy { it.name() }
-            fingerprint.append("dir|").append(item.sourcePath.orEmpty()).append('|').append(knownPages).append('|')
+            fingerprint.append("dir|").append((dir as? NioStorageRef)?.path ?: item.sourcePath)
+                .append('|').append(knownPages).append('|')
             for (child in children) {
-                val name = child.name()
-                val size = runCatching { child.size() }.getOrDefault(-1L)
-                fingerprint.append(name).append(':').append(size).append(';')
+                val attrs = (child as? NioStorageRef)?.let {
+                    runCatching { Files.readAttributes(it.path, java.nio.file.attribute.BasicFileAttributes::class.java) }
+                        .getOrNull()
+                }
+                fingerprint.append(child.name()).append(':').append(attrs?.size() ?: child.size())
+                    .append(':').append(attrs?.lastModifiedTime()?.toMillis()).append(';')
             }
-            presentPages.addAll(LibraryLocalFiles.pageNumbers(children.map { it.name() }))
         }
         val fp = fingerprint.toString()
-        val cached = libraryScanCache[item.gid]
+        // Explicit repair always rechecks the files, even if timestamps have not changed.
+        val presentPages = if (reuseVerifiedPages && cached?.fingerprint == fp && !cached.needsCompletion) {
+            cached.presentPages
+        } else {
+            LibraryLocalFiles.completePages(children)
+        }
         val missingPages = LibraryLocalFiles.missingPages(knownPages, presentPages)
         val needsCompletion = LibraryLocalFiles.needsCompletion(
             item.sourceType,

@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.desktop.ui
 
 import com.hippo.ehviewer.dao.LibraryItem
+import com.hippo.ehviewer.core.platform.StorageRef
 
 /**
  * 本地下载页号的纯逻辑部分，便于单元测试。
@@ -12,14 +13,14 @@ internal object LibraryLocalFiles {
         RegexOption.IGNORE_CASE,
     )
 
-    fun pageNumbers(names: Iterable<String>): Set<Int> {
-        val result = HashSet<Int>()
-        for (name in names) {
-            val match = PAGE_FILE_PATTERN.matchEntire(name) ?: continue
-            val number = match.groupValues[1].toIntOrNull() ?: continue
-            if (number > 0) result.add(number - 1)
-        }
-        return result
+    private fun pageIndex(name: String): Int? =
+        PAGE_FILE_PATTERN.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it > 0 }?.minus(1)
+
+    fun pageNumbers(names: Iterable<String>): Set<Int> = names.mapNotNullTo(HashSet(), ::pageIndex)
+
+    fun completePages(files: Iterable<StorageRef>): Set<Int> = files.mapNotNullTo(HashSet()) { file ->
+        pageIndex(file.name())?.takeIf { file.isCompleteImage }
     }
 
     fun missingPages(knownPages: Int, presentPages: Set<Int>): Set<Int> {

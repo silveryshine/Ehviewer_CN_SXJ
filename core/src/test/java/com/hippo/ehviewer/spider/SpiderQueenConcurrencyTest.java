@@ -244,6 +244,19 @@ public class SpiderQueenConcurrencyTest {
         }
 
         @Override
+        public boolean isCompleteImage() {
+            return exists && data.length > 0;
+        }
+
+        @Override
+        public void writeImageAtomically(byte[] bytes, java.util.function.BooleanSupplier cancelled) {
+            if (!cancelled.getAsBoolean()) {
+                data = bytes.clone();
+                exists = true;
+            }
+        }
+
+        @Override
         public OutputStream openOutputStream() {
             return new ByteArrayOutputStream() {
                 @Override

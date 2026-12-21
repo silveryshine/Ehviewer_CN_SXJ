@@ -75,7 +75,7 @@ public final class SpiderDen {
     public static StorageRef findImageFile(StorageRef dir, int index) {
         for (String extension : SUPPORT_IMAGE_EXTENSIONS) {
             StorageRef file = dir.child(generateImageFilename(index, extension));
-            if (file.exists()) {
+            if (file.exists() && file.isCompleteImage()) {
                 return file;
             }
         }

@@ -8,6 +8,7 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.function.BooleanSupplier
 
 class NioStorageRef(val path: Path) : StorageRef {
 
@@ -32,6 +33,11 @@ class NioStorageRef(val path: Path) : StorageRef {
         }
 
     override fun openInputStream(): InputStream = Files.newInputStream(path)
+
+    override fun isCompleteImage(): Boolean = PageImages.complete(path)
+
+    override fun writeImageAtomically(data: ByteArray, cancelled: BooleanSupplier) =
+        PageImages.publish(path, data, cancelled)
 
     override fun openOutputStream(): OutputStream {
         path.parent?.let { Files.createDirectories(it) }

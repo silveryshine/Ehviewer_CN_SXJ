@@ -16,7 +16,6 @@ import com.hippo.ehviewer.core.util.MimeTypes;
 import com.hippo.ehviewer.core.util.SparseArray;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -140,6 +139,7 @@ public final class SpiderQueen implements AutoCloseable {
 
     public StorageRef downloadPage(int index) throws Throwable {
         byte[] data = fetchPageBytes(index);
+        if (mCancelled.get()) throw new IOException("Download cancelled");
         String extension = MimeTypes.extensionFromBytes(data);
         if (!mSpiderDen.prepareDownloadStorage()) {
             throw new IOException("Can't prepare download directory");
@@ -149,9 +149,7 @@ public final class SpiderQueen implements AutoCloseable {
             throw new IOException("Download directory is null");
         }
         StorageRef file = dir.child(SpiderDen.generateImageFilename(index, extension));
-        try (OutputStream os = file.openOutputStream()) {
-            os.write(data);
-        }
+        file.writeImageAtomically(data, mCancelled::get);
         return file;
     }
 
@@ -256,9 +254,10 @@ public final class SpiderQueen implements AutoCloseable {
                     if (mCancelled.get()) {
                         return;
                     }
-                    if (mSpiderDen.contain(page)) {
+                    StorageRef existing = SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page);
+                    if (existing != null) {
                         success.incrementAndGet();
-                        listener.onPageSuccess(page, total, SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page));
+                        listener.onPageSuccess(page, total, existing);
                         return;
                     }
                     listener.onPageStart(page, total);
@@ -281,6 +280,7 @@ public final class SpiderQueen implements AutoCloseable {
                             break;
                         }
                     }
+                    if (mCancelled.get()) return;
                     if (lastError != null) {
                         failed.incrementAndGet();
                         listener.onPageFailure(page, total, lastError);

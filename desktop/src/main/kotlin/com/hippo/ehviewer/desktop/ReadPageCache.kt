@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.desktop
 
 import com.hippo.ehviewer.spider.PageCacheReader
+import com.hippo.ehviewer.desktop.platform.PageImages
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -28,6 +29,10 @@ object ReadPageCache : PageCacheReader {
         }
         return try {
             val bytes = Files.readAllBytes(file)
+            if (!PageImages.validDownload(bytes)) {
+                Files.deleteIfExists(file)
+                return null
+            }
             Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()))
             bytes
         } catch (e: Exception) {
