@@ -62,6 +62,21 @@ class ArchiveInstallerTest {
         assertEquals(4L, Files.list(target).use { it.count() })
     }
 
+    @Test fun onlyPositiveEightDigitPageNamesAreBackedUp() {
+        val extras = listOf("1.jpg", "123.png", "2024.webp", "00000000.gif", "123456789.JPEG", "0000001.png")
+        extras.forEach { Files.writeString(target.resolve(it), "user-$it") }
+        val page = Files.writeString(target.resolve("00000001.JPEG"), "old")
+        fun verifyExtras() {
+            extras.forEach { assertEquals("user-$it", Files.readString(target.resolve(it))) }
+        }
+        installArchive(archive(png), target, 1, {}) {
+            verifyExtras()
+            assertFalse(Files.exists(page))
+        }
+        verifyExtras()
+        assertArrayEquals(png, Files.readAllBytes(target.resolve("00000001.png")))
+    }
+
     @Test fun invalidOrIncompleteArchiveLeavesOriginal() {
         val original = old
         val broken = Files.writeString(tmp.newFile().toPath(), "not a zip")

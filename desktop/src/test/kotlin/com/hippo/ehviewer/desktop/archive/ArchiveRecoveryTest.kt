@@ -66,6 +66,60 @@ class ArchiveRecoveryTest {
         }
     }
 
+    @Test fun currentManifestRejectsNonPagesBeforeMovingAnything() {
+        replace(1)
+        val user = Files.writeString(target.resolve("1.jpg"), "mine")
+        val manifest = work.resolve("transaction.json")
+        val original = Files.readString(manifest)
+        for (key in listOf("old", "new")) {
+            val plan = com.alibaba.fastjson.JSON.parseObject(original)
+            plan.getJSONArray(key).add("1.jpg")
+            Files.writeString(manifest, plan.toJSONString())
+            SqliteRepositories(database).use { repos ->
+                assertThrows(IOException::class.java) { recoverArchiveInstall(repos) }
+                assertEquals(InstallPhase.REPLACING, repos.pendingInstall()?.phase)
+            }
+            assertEquals("mine", Files.readString(user))
+            assertEquals("new-00000001.jpg", Files.readString(target.resolve(names.first())))
+        }
+        Files.writeString(manifest, original)
+        verifyRestart()
+    }
+
+    @Test fun legacyRollbackRestoresShortNumericImageWithoutTreatingItAsAPage() {
+        replace(1)
+        val manifest = work.resolve("transaction.json")
+        val plan = com.alibaba.fastjson.JSON.parseObject(Files.readString(manifest))
+        plan.remove("version")
+        plan.getJSONArray("old").add("123.png")
+        Files.writeString(manifest, plan.toJSONString())
+        Files.writeString(entry.backup.resolve("123.png"), "mine")
+        verifyRestart()
+        assertEquals("mine", Files.readString(target.resolve("123.png")))
+    }
+
+    @Test fun committedCleanupRescuesLegacyFileWithoutManifestAndNeverOverwrites() {
+        replace(2)
+        SqliteRepositories(database).use { repos ->
+            repos.inTransaction {
+                repos.downloads().upsert(DownloadInfo(42L))
+                repos.advanceInstall(work, InstallPhase.COMMITTED)
+            }
+        }
+        Files.delete(work.resolve("transaction.json"))
+        val saved = Files.writeString(entry.backup.resolve("2024.webp"), "saved")
+        val conflict = Files.writeString(target.resolve("2024.webp"), "current")
+        SqliteRepositories(database).use { repos ->
+            assertThrows(IOException::class.java) { recoverArchiveInstall(repos) }
+            assertEquals(InstallPhase.COMMITTED, repos.pendingInstall()?.phase)
+        }
+        assertEquals("current", Files.readString(conflict))
+        assertEquals("saved", Files.readString(saved))
+        Files.move(conflict, target.resolve("another.webp"))
+        verifyRestart(true)
+        assertEquals("saved", Files.readString(conflict))
+    }
+
     @Test fun extractingWithPartialManifest() {
         Files.writeString(work.resolve("transaction.json"), "{")
         verifyRestart()

@@ -13,7 +13,8 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.ZipFile
 
-internal val pageName = Regex("""\d+\.(jpg|jpeg|png|gif|webp)""", RegexOption.IGNORE_CASE)
+// SpiderDen numbers downloaded pages from 00000001. Other numeric files can be user data.
+internal val pageName = Regex("""(?!00000000)[0-9]{8}\.(jpg|jpeg|png|gif|webp)""", RegexOption.IGNORE_CASE)
 private val log = LoggerFactory.getLogger("ArchiveInstaller")
 
 internal fun verifyArchiveDirectory(dir: Path) {
