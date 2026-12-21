@@ -1,0 +1,141 @@
+package com.hippo.ehviewer.desktop.archive
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CancellationException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import javax.imageio.ImageIO
+
+class ArchiveInstallerTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val target by lazy { tmp.newFolder("gallery").toPath() }
+    private val old by lazy { Files.writeString(target.resolve("00000001.jpg"), "old") }
+    private val png = ByteArrayOutputStream().apply {
+        ImageIO.write(BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", this)
+    }.toByteArray()
+
+    private fun archive(vararg images: ByteArray): Path {
+        val file = tmp.newFile().toPath()
+        ZipOutputStream(Files.newOutputStream(file)).use { zip ->
+            images.forEachIndexed { i, data ->
+                zip.putNextEntry(ZipEntry("images/$i.png"))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return file
+    }
+
+    private fun assertRestored() {
+        assertEquals("old", Files.readString(old))
+        assertFalse(Files.exists(target.resolve("00000001.png")))
+        assertFalse(Files.list(target).use { files -> files.anyMatch { it.fileName.toString().startsWith(".eh-") } })
+    }
+
+    @Test fun replacesPagesOnly() {
+        val original = old
+        val progress = Files.writeString(target.resolve(".spider"), "progress")
+        val extra = Files.writeString(target.resolve("cover.jpg"), "mine")
+        var committed = 0
+        installArchive(archive(png, png), target, 2, {}) { committed = it }
+        assertEquals(2, committed)
+        assertFalse(Files.exists(original))
+        assertArrayEquals(png, Files.readAllBytes(target.resolve("00000002.png")))
+        assertEquals("progress", Files.readString(progress))
+        assertEquals("mine", Files.readString(extra))
+        assertEquals(4L, Files.list(target).use { it.count() })
+    }
+
+    @Test fun invalidOrIncompleteArchiveLeavesOriginal() {
+        val original = old
+        val broken = Files.writeString(tmp.newFile().toPath(), "not a zip")
+        for (zip in listOf(broken, archive(), archive(png), archive(png, byteArrayOf(1)))) {
+            val failure = runCatching { installArchive(zip, target, 2, {}) { fail() } }.exceptionOrNull()
+            assertTrue(failure is Exception)
+            assertTrue(Files.exists(original))
+            assertRestored()
+        }
+    }
+
+    @Test fun badCentralDirectoryCrcLeavesOriginal() {
+        val original = old
+        val zip = archive(png)
+        val bytes = Files.readAllBytes(zip)
+        val central = bytes.indices.first { i ->
+            bytes[i].toInt() == 0x50 && bytes[i + 1].toInt() == 0x4b &&
+                bytes[i + 2].toInt() == 1 && bytes[i + 3].toInt() == 2
+        }
+        bytes[central + 16] = (bytes[central + 16].toInt() xor 1).toByte()
+        Files.write(zip, bytes)
+        assertThrows(IOException::class.java) {
+            installArchive(zip, target, 1, {}) { fail() }
+        }
+        assertTrue(Files.exists(original))
+        assertRestored()
+    }
+
+    @Test fun failedCommitRestoresOriginal() {
+        val original = old
+        assertThrows(IOException::class.java) {
+            installArchive(archive(png), target, 1, {}) {
+                assertFalse(Files.exists(original))
+                assertTrue(Files.exists(target.resolve("00000001.png")))
+                throw IOException("database failed")
+            }
+        }
+        assertRestored()
+    }
+
+    @Test fun cancelledDuringReplacementRestoresOriginal() {
+        val original = old
+        assertThrows(CancellationException::class.java) {
+            installArchive(archive(png), target, 1, {
+                if (!Files.exists(original)) throw CancellationException()
+            }) { fail() }
+        }
+        assertRestored()
+    }
+
+    @Test fun moveConflictRollsBackEarlierPages() {
+        val original = old
+        val conflict = Files.createDirectory(target.resolve("00000002.png"))
+        assertThrows(IOException::class.java) {
+            installArchive(archive(png, png), target, 2, {}) { fail() }
+        }
+        assertTrue(Files.isDirectory(conflict))
+        assertTrue(Files.exists(original))
+        assertRestored()
+    }
+
+    @Test fun blockedRestoreRetainsBackupAndReportsLocation() {
+        val original = old
+        val error = assertThrows(IOException::class.java) {
+            installArchive(archive(png), target, 1, {}) {
+                Files.createDirectory(original)
+                throw IOException("database failed")
+            }
+        }
+        val backup = Files.list(target).use { files ->
+            files.filter { it.fileName.toString().startsWith(".eh-archive-") }.findFirst().get()
+        }.resolve("old")
+        assertTrue(error.message!!.contains(backup.toString()))
+        assertEquals("old", Files.readString(backup.resolve(original.fileName)))
+    }
+
+    @Test fun temporaryDirectoryMustBeUsable() {
+        val path = tmp.root.toPath().resolve("new/temp")
+        verifyArchiveDirectory(path)
+        assertEquals(0L, Files.list(path).use { it.count() })
+        val file = Files.writeString(path.resolve("file"), "keep")
+        assertThrows(IOException::class.java) { verifyArchiveDirectory(file) }
+        assertEquals("keep", Files.readString(file))
+    }
+}

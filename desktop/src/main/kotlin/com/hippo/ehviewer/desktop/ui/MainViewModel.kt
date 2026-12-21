@@ -28,7 +28,6 @@ import com.hippo.ehviewer.client.parser.FavoritesParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.client.exception.Image509Exception
 import com.hippo.ehviewer.core.CoreSettings
-import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.core.util.Pair
 import com.hippo.ehviewer.core.util.SparseArray
@@ -49,6 +48,8 @@ import com.hippo.ehviewer.desktop.ZipArchiveHandle
 import com.hippo.ehviewer.desktop.archive.ArchiveTask
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
+import com.hippo.ehviewer.desktop.archive.installArchive
+import com.hippo.ehviewer.desktop.archive.verifyArchiveDirectory
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import com.hippo.ehviewer.spider.DownloadEngine
@@ -71,7 +72,6 @@ import kotlinx.coroutines.sync.withPermit
 import java.nio.file.Files
 import java.util.ArrayList
 import java.util.Locale
-import java.util.zip.ZipInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -386,7 +386,6 @@ class MainViewModel {
     private var archiveDetail: GalleryDetail? = null
     private var archiveJob: Job? = null
     private var archivePauseRequested = false
-    private var archiveExtractionStarted = false
 
     var readerState by mutableStateOf<ReaderUiState?>(null)
         private set
@@ -1385,7 +1384,7 @@ class MainViewModel {
     fun startArchiveDownload(origin: Boolean) {
         val detail = archiveDetail ?: return
         val data = archiveUi?.data ?: return
-        if (archiveJob?.isActive == true) {
+        if (archiveJob?.isCompleted == false) {
             return
         }
         val formUrl = (if (origin) data.originalUrl else data.resampleUrl)
@@ -1394,7 +1393,6 @@ class MainViewModel {
             return
         }
         val tempDir = DesktopBootstrap.get().configDirectory.resolve("archive-tmp")
-        Files.createDirectories(tempDir)
         val temp = tempDir.resolve("${detail.gid}-${System.currentTimeMillis()}.zip")
         val task = ArchiveTask(
             id = System.currentTimeMillis(),
@@ -1412,6 +1410,7 @@ class MainViewModel {
             formUrl = formUrl,
             origin = origin,
             tempPath = temp.toString(),
+            pages = detail.pages,
             status = ArchiveTaskStatus.DOWNLOADING,
             message = "准备下载归档…",
         )
@@ -1459,20 +1458,20 @@ class MainViewModel {
         if (archiveJob?.isActive == true) {
             archiveJob?.cancel()
         } else {
-            cleanupArchiveTask(task, deletePartial = false)
+            cleanupArchiveTask(task)
             ArchiveTaskStore.clear()
         }
     }
 
     private fun launchArchiveTask(task: ArchiveTask) {
         archivePauseRequested = false
-        archiveExtractionStarted = false
         archiveJob = scope.launch {
             try {
                 runArchiveTask(task)
             } catch (e: CancellationException) {
+                if (task.status == ArchiveTaskStatus.DONE) throw e
                 if (task.status == ArchiveTaskStatus.CANCELLED) {
-                    cleanupArchiveTask(task, deletePartial = archiveExtractionStarted)
+                    cleanupArchiveTask(task)
                     ArchiveTaskStore.clear()
                 } else {
                     task.status = ArchiveTaskStatus.PAUSED
@@ -1481,17 +1480,17 @@ class MainViewModel {
                 }
                 throw e
             } catch (e: Throwable) {
+                val extracting = task.status == ArchiveTaskStatus.EXTRACTING
                 task.status = ArchiveTaskStatus.FAILED
                 task.error = e.message ?: e.javaClass.simpleName
                 task.message = "归档下载失败"
-                if (archiveExtractionStarted) {
-                    cleanupArchiveTask(task, deletePartial = true)
+                if (extracting) {
+                    cleanupArchiveTask(task)
                     ArchiveTaskStore.clear()
                 } else {
                     ArchiveTaskStore.save(task)
                 }
             } finally {
-                archiveExtractionStarted = false
                 withContext(Dispatchers.Swing) {
                     archiveTask = task.copy()
                     archiveUi = archiveUi?.copy(
@@ -1506,32 +1505,36 @@ class MainViewModel {
     }
 
     private suspend fun runArchiveTask(task: ArchiveTask) {
-        downloadArchiveTaskFile(task)
+        val target = withContext(Dispatchers.IO) {
+            archiveTarget(task).also { verifyArchiveDirectory(it) }
+        }
+        downloadArchiveTaskFile(task, target)
 
         task.status = ArchiveTaskStatus.EXTRACTING
         task.message = "解压归档…"
         publishArchiveTask(task)
         withContext(Dispatchers.IO) { ArchiveTaskStore.save(task) }
 
-        archiveExtractionStarted = true
         val detail = task.toGalleryDetail()
-        val count = withContext(Dispatchers.IO) {
-            extractArchive(java.nio.file.Paths.get(task.tempPath), DesktopBootstrap.get().storage(), detail)
-        }
-        archiveExtractionStarted = false
-        if (count <= 0) {
-            throw IllegalStateException("归档里没有图片")
-        }
-        task.pages = count
         withContext(Dispatchers.IO) {
-            saveArchiverDownload(detail, count, task.origin)
-            upsertLibraryFromArchiveTask(task, count, detail)
+            val platform = DesktopBootstrap.get()
+            check(archiveTarget(task) == target) { "下载目录已更改，请重新下载归档" }
+            val count = installArchive(
+                java.nio.file.Paths.get(task.tempPath), target, task.pages,
+                checkActive = { ensureActive() },
+            ) { pages ->
+                platform.repositories.inTransaction {
+                    saveArchiverDownload(detail, pages, task.origin)
+                    upsertLibraryFromArchiveTask(task, pages, detail)
+                }
+            }
+            task.pages = count
+            task.status = ArchiveTaskStatus.DONE
+            task.message = "完成：已解压 $count 页"
+            task.downloadedBytes = if (task.totalBytes > 0) task.totalBytes else task.downloadedBytes
+            cleanupArchiveTask(task)
+            ArchiveTaskStore.clear()
         }
-        runCatching { Files.deleteIfExists(java.nio.file.Paths.get(task.tempPath)) }
-        task.status = ArchiveTaskStatus.DONE
-        task.message = "完成：已解压 $count 页"
-        task.downloadedBytes = if (task.totalBytes > 0) task.totalBytes else task.downloadedBytes
-        ArchiveTaskStore.clear()
         publishArchiveTask(task)
         withContext(Dispatchers.Swing) {
             archiveUi = archiveUi?.copy(
@@ -1544,11 +1547,20 @@ class MainViewModel {
         refreshDownloads()
     }
 
-    private suspend fun downloadArchiveTaskFile(task: ArchiveTask) {
+    private fun archiveTarget(task: ArchiveTask): java.nio.file.Path {
+        val storage = DesktopBootstrap.get().storage()
+        val dir = SpiderDen.getGalleryDownloadDir(storage, task.toGalleryDetail()) as NioStorageRef
+        val root = (storage.downloadDir() as NioStorageRef).path.toAbsolutePath().normalize()
+        val target = dir.path.toAbsolutePath().normalize()
+        require(target.parent == root && !Files.isSymbolicLink(target)) { "归档下载目录无效：$target" }
+        return target
+    }
+
+    private suspend fun downloadArchiveTaskFile(task: ArchiveTask, target: java.nio.file.Path) {
         val platform = DesktopBootstrap.get()
         val client = platform.http().client()
         val temp = java.nio.file.Paths.get(task.tempPath)
-        withContext(Dispatchers.IO) { Files.createDirectories(temp.parent) }
+        withContext(Dispatchers.IO) { verifyArchiveDirectory(temp.parent) }
         val dltype = if (task.origin) "org" else "res"
         val dlcheck = if (task.origin) "Download Original Archive" else "Download Resample Archive"
         val directUrl = withContext(Dispatchers.IO) {
@@ -1583,7 +1595,7 @@ class MainViewModel {
                 val length = body.contentLength()
                 val total = if (length > 0) startBytes + length else -1L
                 if (total > 0) {
-                    checkArchiveDiskSpace(task, total, temp)
+                    checkArchiveDiskSpace(target, total, temp)
                 }
                 task.totalBytes = total
                 task.downloadedBytes = startBytes
@@ -1632,18 +1644,12 @@ class MainViewModel {
         }
     }
 
-    private fun checkArchiveDiskSpace(task: ArchiveTask, total: Long, temp: java.nio.file.Path) {
+    private fun checkArchiveDiskSpace(target: java.nio.file.Path, total: Long, temp: java.nio.file.Path) {
         val margin = 100L * 1024 * 1024
-        val platform = DesktopBootstrap.get()
-        val detail = task.toGalleryDetail()
-        val downloadRef = SpiderDen.getGalleryDownloadDir(platform.storage(), detail)
-        val target = (downloadRef as? NioStorageRef)?.path
-            ?: platform.currentDownloadDirectory()
-        Files.createDirectories(target)
         val tempStore = Files.getFileStore(temp.parent)
         val targetStore = Files.getFileStore(target)
         val need = total + margin
-        if (tempStore.name() == targetStore.name()) {
+        if (tempStore == targetStore) {
             if (tempStore.usableSpace < total * 2 + margin) {
                 throw IllegalStateException(
                     "磁盘空间不足：需要约 ${formatBytes(total * 2 + margin)}，" +
@@ -1670,21 +1676,7 @@ class MainViewModel {
         withContext(Dispatchers.Swing) { archiveTask = task.copy() }
     }
 
-    private fun cleanupArchiveTask(task: ArchiveTask, deletePartial: Boolean) {
-        if (deletePartial) {
-            runCatching {
-                val detail = task.toGalleryDetail()
-                val dir = SpiderDen.getExistingGalleryDownloadDir(
-                    DesktopBootstrap.get().storage(),
-                    detail,
-                )
-                dir?.children()?.forEach { child ->
-                    if (!child.isDirectory()) {
-                        child.delete()
-                    }
-                }
-            }
-        }
+    private fun cleanupArchiveTask(task: ArchiveTask) {
         runCatching { Files.deleteIfExists(java.nio.file.Paths.get(task.tempPath)) }
     }
 
@@ -1730,36 +1722,6 @@ class MainViewModel {
         if (item.addedTime <= 0) item.addedTime = now
         if (item.lastReadTime <= 0) item.lastReadTime = now
         repos.library().upsert(item)
-    }
-
-    private fun extractArchive(zip: java.nio.file.Path, storage: Storage, detail: GalleryDetail): Int {
-        val dir = SpiderDen.getGalleryDownloadDir(storage, detail)
-        storage.ensureDirectory(dir)
-        dir.children()?.forEach { child ->
-            if (!child.isDirectory()) {
-                child.delete()
-            }
-        }
-        val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
-        var count = 0
-        ZipInputStream(Files.newInputStream(zip)).use { input ->
-            while (true) {
-                val entry = input.nextEntry ?: break
-                if (entry.isDirectory || entry.name.contains("..")) {
-                    continue
-                }
-                val extension = entry.name.substringAfterLast('.', "").lowercase()
-                if (extension !in extensions) {
-                    continue
-                }
-                val file = dir.child(String.format(Locale.US, "%08d.%s", count + 1, extension))
-                file.openOutputStream().use { output ->
-                    input.copyTo(output)
-                }
-                count++
-            }
-        }
-        return count
     }
 
     private fun saveArchiverDownload(detail: GalleryDetail, count: Int, origin: Boolean) {
