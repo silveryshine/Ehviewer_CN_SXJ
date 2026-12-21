@@ -4,15 +4,20 @@ import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.desktop.ReaderPageStore
 import com.hippo.ehviewer.spider.SpiderQueen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import org.jetbrains.skia.Surface
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReaderSessionTest {
     private data class Key(val gid: Long, val page: Int, val origin: Boolean)
@@ -95,9 +100,98 @@ class ReaderSessionTest {
         files[Key(11, 4, false)] = byteArrayOf(1)
         files[Key(11, 4, true)] = byteArrayOf(2)
         files[Key(22, 4, false)] = byteArrayOf(3)
-        session(11, false) { error("expected cache hit") }.use { reader ->
-            assertTrue(runCatching { reader.decodeOnline(4) { error("invalid image") } }.isFailure)
-            assertEquals(setOf(Key(11, 4, true), Key(22, 4, false)), files.keys)
+        var retries = 0
+        session(11, false) {
+            retries++
+            assertFalse(files.containsKey(Key(11, 4, false)))
+            byteArrayOf(9)
+        }.use { reader ->
+            val result = reader.decodeOnline(4) {
+                if (it.single().toInt() == 1) error("invalid image")
+                it.single().toInt()
+            }
+            assertEquals(9, result)
+            assertEquals(1, retries)
+            assertArrayEquals(byteArrayOf(9), files[Key(11, 4, false)])
+            assertArrayEquals(byteArrayOf(2), files[Key(11, 4, true)])
+            assertArrayEquals(byteArrayOf(3), files[Key(22, 4, false)])
+        }
+    }
+
+    @Test fun validCacheHitDecodesOnceWithoutFetching() = runBlocking {
+        files[Key(11, 4, true)] = byteArrayOf(7)
+        var decodes = 0
+        session(11, true) { error("unexpected network") }.use { reader ->
+            val result = reader.decodeOnline(4) {
+                decodes++
+                it.single().toInt()
+            }
+            assertEquals(7, result)
+            assertEquals(1, decodes)
+        }
+    }
+
+    @Test fun threeBlockedRequestsDoNotHoldDecodeSlotsOrBlockNextSession() = runBlocking {
+        val started = CountDownLatch(3)
+        val release = CountDownLatch(1)
+        val old = session(11, false) {
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            byteArrayOf(1)
+        }
+        val blocked = List(3) { async(Dispatchers.IO) { old.decodeOnline(4) { it } } }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            old.close()
+            session(22, true) { byteArrayOf(2) }.use { current ->
+                withTimeout(3000) {
+                    assertEquals(3, current.decodeLocal({ byteArrayOf(3) }) { it.single().toInt() })
+                    assertEquals(2, current.decodeOnline(4) { it.single().toInt() })
+                }
+            }
+        } finally {
+            release.countDown()
+            old.close()
+        }
+        blocked.forEach { it.join() }
+    }
+
+    @Test fun concurrentPageConsumersShareOneFetchAndBitmap() = runBlocking {
+        val calls = AtomicInteger()
+        val decodes = AtomicInteger()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        session(11, true) { byteArrayOf(7) }.use { reader ->
+            suspend fun load() = reader.page(4) {
+                calls.incrementAndGet()
+                started.complete(Unit)
+                release.await()
+                val bitmap = reader.decodeOnline(4) {
+                    decodes.incrementAndGet()
+                    Surface.makeRasterN32Premul(1, 1).use { it.makeImageSnapshot().toComposeImageBitmap() }
+                }
+                DecodeResult(bitmap, null)
+            }
+            withTimeout(5000) {
+                val first = async { load() }
+                started.await()
+                val other = List(3) { async { load() } }
+                first.cancel()
+                release.complete(Unit)
+                val result = other.first().await().bitmap
+                assertNotNull(result)
+                other.forEach { assertSame(result, it.await().bitmap) }
+                assertSame(result, load().bitmap)
+                assertEquals(1, calls.get())
+                assertEquals(1, decodes.get())
+            }
+        }
+    }
+
+    @Test fun failedPageCanBeRetried() = runBlocking {
+        session(11, true) { error("unused") }.use { reader ->
+            assertEquals("first", reader.page(4) { DecodeResult(null, "first") }.error)
+            assertEquals("retry", reader.page(4) { DecodeResult(null, "retry") }.error)
         }
     }
 }

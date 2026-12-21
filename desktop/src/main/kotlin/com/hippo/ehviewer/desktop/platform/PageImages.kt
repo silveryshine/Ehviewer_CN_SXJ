@@ -49,8 +49,10 @@ internal object PageImages {
         }
     }
 
+    fun complete(bytes: ByteArray): Boolean = complete(bytes, bytes.size.toLong())
+
     fun validDownload(bytes: ByteArray): Boolean {
-        if (!complete(bytes, bytes.size.toLong())) return false
+        if (!complete(bytes)) return false
         return try {
             Image.makeFromEncoded(bytes).close()
             true

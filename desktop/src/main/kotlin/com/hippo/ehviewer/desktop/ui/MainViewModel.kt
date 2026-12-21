@@ -65,8 +65,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.nio.file.Files
 import java.util.ArrayList
 import java.util.Locale
@@ -392,7 +390,6 @@ class MainViewModel {
     val readerPageBitmaps = mutableStateMapOf<Int, ImageBitmap>()
     val readerPageErrors = mutableStateMapOf<Int, String>()
     val readerPageDimensions = mutableStateMapOf<Int, IntSize>()
-    private val decodeSemaphore = Semaphore(3)
     private var progressSaveJob: Job? = null
 
     private fun resetReader() {
@@ -1828,9 +1825,11 @@ class MainViewModel {
         resetReader()
         val platform = DesktopBootstrap.get()
         val origin = CoreSettings.getDownloadOriginImage()
+        val calls = ReaderHttpCalls(platform.http().client())
         val session = ReaderSession(
             scope, info.gid, origin,
-            queen = SpiderQueen(platform.storage(), info, platform.http().client(), origin),
+            queen = SpiderQueen(platform.storage(), info, calls.client, origin),
+            httpCalls = calls,
         )
         readerState = ReaderUiState(
             session = session,
@@ -2018,10 +2017,7 @@ class MainViewModel {
         val state = readerState ?: return
         val next = if (state.mode == ReaderMode.CONTINUOUS) ReaderMode.SINGLE else ReaderMode.CONTINUOUS
         logger.info("reader mode={}", next)
-        readerState = state.copy(mode = next)
-        if (next != ReaderMode.CONTINUOUS) {
-            loadReaderPage(state.index)
-        }
+        switchReaderMode(state, next)
     }
 
     fun cycleReaderMode() {
@@ -2029,10 +2025,13 @@ class MainViewModel {
         val modes = ReaderMode.entries
         val next = modes[(state.mode.ordinal + 1) % modes.size]
         logger.info("reader mode={}", next)
-        readerState = state.copy(mode = next)
-        if (next != ReaderMode.CONTINUOUS) {
-            loadReaderPage(state.index)
-        }
+        switchReaderMode(state, next)
+    }
+
+    private fun switchReaderMode(state: ReaderUiState, next: ReaderMode) {
+        state.session.pageJob?.cancel()
+        readerState = state.copy(mode = next, bitmap = null, loading = false, error = null)
+        if (next == ReaderMode.SINGLE) loadReaderPage(state.index)
     }
 
     fun toggleReaderDirection() {
@@ -2065,7 +2064,7 @@ class MainViewModel {
         if (!session.loading.add(index)) return
         session.scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { decodeReaderPage(session, state.pages[index]) }
+                val result = decodeReaderPage(session, state.pages[index])
                 if (readerState?.session !== session) return@launch
                 if (result.bitmap != null) {
                     readerPageBitmaps[index] = result.bitmap
@@ -2113,18 +2112,22 @@ class MainViewModel {
         val session = state.session
         session.pageJob?.cancel()
         saveReaderProgress(index)
-        val cached = session.cache[index]
+        // Double and continuous layouts request their visible pages via ensureReaderPage.
+        if (state.mode != ReaderMode.SINGLE) {
+            readerState = state.copy(index = index, bitmap = null, loading = false, error = null)
+            return
+        }
+        val cached = session.cache[index] ?: readerPageBitmaps[index]
         readerState = state.copy(index = index, bitmap = cached, loading = cached == null, error = null)
         if (cached != null) {
             preloadReaderPages(state, index)
             return
         }
         session.pageJob = session.scope.launch {
-            val result = withContext(Dispatchers.IO) { decodeReaderPage(session, state.pages[index]) }
+            val result = decodeReaderPage(session, state.pages[index])
             if (readerState?.session !== session || readerState?.index != index) return@launch
             val bitmap = result.bitmap
             if (bitmap != null) {
-                session.cache[index] = bitmap
                 readerPageDimensions[index] = IntSize(bitmap.width, bitmap.height)
             }
             readerState = readerState?.copy(
@@ -2143,8 +2146,7 @@ class MainViewModel {
             val target = index + offset
             if (target !in state.pages.indices || session.cache[target] != null) continue
             session.scope.launch {
-                val result = withContext(Dispatchers.IO) { decodeReaderPage(session, state.pages[target]) }
-                result.bitmap?.let { session.cache[target] = it }
+                decodeReaderPage(session, state.pages[target])
             }
         }
     }
@@ -2170,18 +2172,15 @@ class MainViewModel {
             .sortedBy { it.index }
     }
 
-    private data class DecodeResult(val bitmap: ImageBitmap?, val error: String?)
-
     private suspend fun decodeReaderPage(session: ReaderSession, page: ReaderPage): DecodeResult =
-        decodeSemaphore.withPermit {
+        session.page(page.index) {
             try {
                 val bitmap = when {
                     page.archiveEntry != null -> {
                         val archive = checkNotNull(session.archive) { "归档已关闭" }
-                        val bytes = synchronized(archive) { archive.read(page.archiveEntry) }
-                        decodeSkiaBitmap(bytes)
+                        session.decodeLocal({ synchronized(archive) { archive.read(page.archiveEntry) } }, ::decodeSkiaBitmap)
                     }
-                    page.file != null -> decodeSkiaBitmap(page.file.openInputStream().use { it.readBytes() })
+                    page.file != null -> session.decodeLocal({ page.file.openInputStream().use { it.readBytes() } }, ::decodeSkiaBitmap)
                     else -> session.decodeOnline(page.index, ::decodeSkiaBitmap)
                 }
                 DecodeResult(bitmap, null)

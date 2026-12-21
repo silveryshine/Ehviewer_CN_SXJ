@@ -471,7 +471,7 @@ fun ReaderPane(viewModel: MainViewModel) {
 private fun DoubleReader(viewModel: MainViewModel, state: ReaderUiState) {
     val first = state.index
     val second = (first + 1).takeIf { it <= state.pages.lastIndex }
-    LaunchedEffect(first, second, state.mode) {
+    LaunchedEffect(first, second, state.pages.size) {
         viewModel.ensureReaderPage(first)
         second?.let { viewModel.ensureReaderPage(it) }
     }

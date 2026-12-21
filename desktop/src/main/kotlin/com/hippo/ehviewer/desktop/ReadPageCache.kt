@@ -34,7 +34,7 @@ internal object ReadPageCache : ReaderPageStore {
         }
         return try {
             val bytes = Files.readAllBytes(file)
-            if (!PageImages.validDownload(bytes)) {
+            if (!PageImages.complete(bytes)) {
                 Files.deleteIfExists(file)
                 return null
             }

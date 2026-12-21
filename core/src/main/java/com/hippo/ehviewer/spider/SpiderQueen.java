@@ -157,6 +157,7 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     public byte[] fetchPageBytes(int index) throws Throwable {
+        checkCancelled();
         if (mPageCacheReader != null) {
             byte[] cached = mPageCacheReader.get(mGalleryInfo.gid, index, mDownloadOriginImage);
             if (cached != null && cached.length > 0) {
@@ -169,6 +170,7 @@ public final class SpiderQueen implements AutoCloseable {
         boolean sourceReloaded = false;
         Throwable lastError = null;
         for (int round = 0; round < 3; round++) {
+            checkCancelled();
             GalleryPageParser.Result result = mFetcher.fetchPage(pageUrl, mGalleryInfo.gid, mGalleryInfo.token);
             if (is509(result.imageUrl)) {
                 throw new Image509Exception();
@@ -195,6 +197,7 @@ public final class SpiderQueen implements AutoCloseable {
 
             if (result.showKey != null) {
                 String previousPToken = index > 0 ? safePToken(index - 1) : null;
+                checkCancelled();
                 GalleryPageApiParser.Result api = mFetcher.fetchPageApi(
                         mGalleryInfo.gid, index, pToken, result.showKey, previousPToken);
                 if (is509(api.imageUrl)) {
@@ -226,8 +229,13 @@ public final class SpiderQueen implements AutoCloseable {
         throw new ParseException("Can't get image for page " + index, null);
     }
 
+    private void checkCancelled() {
+        if (mCancelled.get()) throw new java.util.concurrent.CancellationException("Spider closed");
+    }
+
     private byte[] tryCandidates(Set<String> candidates, String referer, int index) throws Throwable {
         for (String candidate : candidates) {
+            checkCancelled();
             try {
                 return mFetcher.fetchImage(candidate, referer);
             } catch (Image509Exception e) {
@@ -315,6 +323,7 @@ public final class SpiderQueen implements AutoCloseable {
 
     private String ensurePToken(int index) throws ParseException {
         synchronized (mLock) {
+            checkCancelled();
             SpiderInfo info = getSpiderInfoLocked();
             String pToken = info.pTokenMap.get(index);
             if (isValidPToken(pToken)) {
@@ -347,6 +356,7 @@ public final class SpiderQueen implements AutoCloseable {
             }
 
             // MPV 不可用（例如返回 eeenope）时，用详情页分页的 20 张预览补 pToken。
+            checkCancelled();
             if (mTriedDetailPages.compareAndSet(false, true)) {
                 fillFromDetailPages(info);
                 pToken = info.pTokenMap.get(index);
@@ -365,6 +375,7 @@ public final class SpiderQueen implements AutoCloseable {
         }
         int maxPage = Math.min(100, (pages + 19) / 20 + 1);
         for (int page = 0; page <= maxPage; page++) {
+            checkCancelled();
             try {
                 GalleryDetail detail = mFetcher.fetchDetail(
                         EhUrl.getGalleryDetailUrl(mGalleryInfo.gid, mGalleryInfo.token, page, false));
