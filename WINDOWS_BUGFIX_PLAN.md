@@ -1,0 +1,573 @@
+# Windows 桌面版 Bug 修复计划
+
+适用分支 `ehviewer_desktop_version`，核对基线 `33a944ee`。范围为 `core` 和 `desktop`，Android 原版作为数据兼容性参照。
+
+## 问题编号与修复优先级
+
+每个问题都有固定编号。字母表示来源或原报告的严重程度，后两位数字是该组内的序号。后续调整优先级或关闭问题时保留原编号。
+
+| 前缀 | 英文含义 | 编号范围 | 来源与含义 |
+|---|---|---|---|
+| B | Bug | B01–B10 | 首轮 Windows 桌面版代码审查（`c43c866b` 至 `2d950e9b`）的统一编号，包含不同严重程度的问题 |
+| H | High | H01–H06 | 第二轮 Gemini 审查原列为高危的问题 |
+| M | Medium | M01–M12 | 第二轮 Gemini 审查原列为中危的问题 |
+| L | Low | L01–L06 | 第二轮 Gemini 审查原列为低危的问题 |
+
+**当前修复顺序看 P0–P3 和任务依赖**，P0 优先级最高。例如 `M09 · P0` 表示第二轮原列中危的第 9 项。复测确认文件优先导入会产生重复记录，因此本计划将它提升到 P0，实施前先修 H01 和 L04。
+
+## 状态与执行顺序
+
+| 状态 | 数量 | 范围 |
+|---|---:|---|
+| 已修复，保留回归 | 4 | B01–B04 |
+| 待修复或防御性加固 | 28 | B05–B10 及第二轮的 22 项 |
+| 待确认规则 | 1 | L02 |
+| 暂不修改 | 1 | M11 |
+
+**执行顺序** 先修第 3 批的 H01、L04、M09、H05，再修第 2 批的 H04。完成第 1 批的任务退出保证后，复用第 2 批的替换恢复机制处理第 4 批。其余条目按优先级推进。P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心操作，P2 为边界可靠性，P3 为低概率加固。每项验收通过并记录提交后才勾选。
+
+## 接手指南
+
+只拿到一个编号时，先搜索文中的编号，读对应清单和同节的复现说明。批次编号沿用模块分组。**从零开始时先做 H01**。单项修复无需顺带改完整个模块。基线之后如已有相关提交，先用下述用例检查仍能否复现，避免重复实现。
+
+| 简称 | 源码根目录（相对仓库根目录） | 测试位置 |
+|---|---|---|
+| 桌面 | [desktop](desktop/src/main/kotlin/com/hippo/ehviewer/desktop) 下的 `ui/`、`platform/`、`importer/`、`archive/` 及根包 | [desktop 测试](desktop/src/test/kotlin/com/hippo/ehviewer/desktop) |
+| 核心 | [core](core/src/main/java/com/hippo/ehviewer) 下的 `spider/`、`dao/`、`core/repo/` | [下载引擎测试](core/src/test/java/com/hippo/ehviewer/spider) |
+| Android 对照 | [BookmarksBao.java](app/src/main/java/com/hippo/ehviewer/dao/BookmarksBao.java) 中的建表语句 | 仅核对兼容格式 |
+
+`app` 和 `core` 有同名 Java 类。Windows 下载、阅读链路使用 `core`。下文行号以基线为准，代码移动后按类名和方法名查找。可在根目录执行 `git diff 33a944ee..HEAD -- core desktop` 查看后续已提交改动，另用 `git status --short` 检查未提交工作。
+
+### 状态归属和依赖
+
+| 场景 | 判断依据 | 容易引入的回归 |
+|---|---|---|
+| 任务是否仍可回写 | 同一 gid 当前对应的任务实例和执行轮次 | 删除后同 gid 重建，旧请求仍可能返回。只比较 gid 会破坏 B02 |
+| 已有页面与目标档位 | 磁盘有效页、已有来源信息、当前请求档位分别记录 | 排队或请求成功不保证每页都是目标档位，换源还可能回退到另一个档位 |
+| 归档提交结果 | SQLite 的 `archive_install.phase` 及工作目录中的恢复资料 | 用可损坏的 `archive_task.json` 决定回滚已提交画廊 |
+| 数据库导入 | SQL 主键定位存量行，业务字段判断两条记录是否冲突 | 只修新插入的 JSON 会漏掉所有旧行。先做 H01 和 L04，再做 M09 |
+| 界面异步操作 | 当前操作 ID、查询和页面生命周期 | 只取消协程仍可能收到阻塞调用的迟到结果，失败和 finally 也可能覆盖新状态 |
+
+### 尚未确认的产品选择
+
+H05 的书签取舍、B05 的暂停任务处理、B10 的混合档位展示均为建议。先保持旧库可读、已有文件可恢复，在对应测试中写明所选行为。涉及丢弃用户数据、改变导出格式或新增不可逆迁移时，先确认具体规则。L02、M11 不计入本轮待办。
+
+**验证依据** 上轮已用临时数据库复现 H01、H04、H05、M08、M09。M08 通过构造嵌套调用复现，当前未发现生产调用链嵌套。其余项来自源码和调用时序核对，竞态与故障场景需补可重复测试。下文的验收条件均为待执行目标。
+
+## 第 1 批　下载任务生命周期
+
+定位于 `DownloadEngine.java` 的入队、暂停、恢复、关闭和 `runTask`，以及 `SpiderQueen.java` 的 `downloadAll`、`cancel`。
+
+### H03 · P1　暂停下载或退出客户端时，下载线程可能在 `DownloadEngine` 调用 `cancel()` 前清空 `task.queen`，触发空指针异常
+
+**代码位置与原因**　[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java) 的 `pause()`（234–236 行）和 `close()`（471–473 行）都先判断 `task.queen != null`，再读取一次 `task.queen` 调用 `cancel()`。此字段指向当前画廊的下载器 `SpiderQueen`。
+
+**触发过程与影响**　下载恰好结束时，控制线程第一次读到非空引用。下载线程随后在 `runTask()` 的 `finally`（397–398 行）关闭下载器并将引用置空。控制线程第二次读取就会对 null 调用 `cancel()`，抛出 `NullPointerException`。`volatile` 无法保证两次读取相同，清空引用的线程也没有持有 `pause()` 的锁。
+
+**建议修复**　在 `pause()` 和 `close()` 两处都按 `delete()`（265 行）的写法捕获一次引用。随后只操作局部变量，避免在条件成立后再次读取共享字段。
+
+```java
+SpiderQueen queen = task.queen;
+if (queen != null) {
+    queen.cancel();
+}
+```
+
+这段修改仅处理引用被清空的问题。线程池关闭后仍提交新页见 M02，重复入队见 M04。
+
+- [ ] **验收 H03**　在 `DownloadEngineTest` 中分别让暂停、退出与最后一页完成并发发生。两条路径都不能抛出空指针异常，暂停的任务可恢复，关闭后工作线程能退出。另跑删除任务的现有回归用例。
+### M02 · P1　暂停下载时，`SpiderQueen` 仍可能向已关闭的线程池提交图片任务，导致提交被拒
+
+相关源码　[SpiderQueen.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderQueen.java)、[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java)
+
+**代码位置与原因**　`SpiderQueen.java` 的 `cancel()` 设置取消标记并关闭线程池，`downloadAll()` 在第 256 行重置标记，随后逐页提交。
+
+**触发过程与影响**　在创建下载器后、提交第 1 页前或提交到一半时暂停，下一次 `execute()` 可能抛出 `RejectedExecutionException`。`DownloadEngine.runTask()` 会捕获异常，不能据此认定客户端必然崩溃。
+
+**建议修复**　取消后禁止重新激活同一 Queen，处理提交过程中线程池关闭及未提交页计数。
+
+- [ ] **验收 M02**　分别在首次提交前、提交中、网络阻塞时取消，验证工作线程可退出，下一任务能开始，取消不会误报下载失败。
+
+### M04 · P1　重复入队或暂停后恢复等待中的画廊，会让同一画廊在下载队列中占据多个位置
+
+相关源码　[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java)
+
+**代码位置与原因**　`DownloadEngine.java` 的 `pause()` 未移除等待项，`resume()` 直接执行 `mQueue.offer(gid)`，`enqueue()` 只拦截正在下载的任务。
+
+**触发过程与影响**　A 下载中，B、C 等待。暂停再恢复 B，队列可能从 `[B, C]` 变为 `[B, C, B]`，上下移只操作其中一项。`startTask()` 有状态检查，重复排队未必会重复下载。
+
+**建议修复**　同一 gid 最多一个等待项，暂停时移出队列，恢复和重复入队去重。为重下提供可等待的停止机制，等待期间不持有工作线程退出所需的锁。
+
+- [ ] **验收 M04**　阻塞 A，反复暂停、恢复、移动 B，验证 B 只执行一次、顺序正确，快速恢复不会被旧任务覆盖。
+
+回归入口为 `DownloadEngineTest`、`SpiderQueenConcurrencyTest`。保留 B02 的删除、同 gid 重建和旧线程迟到回写检查。
+
+### 复现场景与断言
+
+1. **M04** 用 `DownloadEngineTest.BlockingFetcher` 阻塞 A，依次入队 B、C。暂停 B 时队列应只剩 C，恢复 B 两次后队列只有一个 B。再移动 B、释放 A，核对实际开始顺序与展示顺序。另测等待中的 B 再次 enqueue。仅断言 B 最终下载一次会漏报，`startTask` 已会跳过部分重复项。
+2. **H03** 在 `pause/close` 读取 queen 与 `runTask` 清空引用的交界处制造并发。同步方法只保护持同一锁的访问，`volatile` 两次读取可得不同值。验证退出后无空指针、无卡住的工作线程。
+3. **M02** 在创建 queen 后、首次提交前及已有部分页面提交后分别触发 `cancel`。检查 `shutdown` 后不再接受新工作，已接收页能执行 finally，未接收页不会被永久计入等待数。保留原有优雅关闭语义，直接改用 `shutdownNow` 会丢弃已排队页的倒计时。
+4. 快速暂停再恢复同一个 gid，直到旧请求退出前保持新任务可追踪。检查 `downloads`、等待队列和实际文件三者。供 B06 使用的停止信号需涵盖仍可能发布文件的页面线程，仅移除数据库行不够。
+
+## 第 2 批　归档恢复、取消与解压
+
+定位于 `Main.kt`、`archive/ArchiveRecovery.kt`、`ArchiveTask.kt`、`ArchiveInstaller.kt` 和 `MainViewModel.kt` 的归档流程。
+
+
+### H04 · P0　归档图片已安装，但损坏的 `archive_task.json` 会让客户端重启后反复要求重试或退出
+
+相关源码　[ArchiveRecovery.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveRecovery.kt)
+
+**代码位置与原因**　`Main.kt` 启动时先调用 `ArchiveRecovery.kt` 的 `recoverArchiveInstall()`。事务已是 `COMMITTED` 时，`clearCommittedTask()` 仍会解析下载任务 JSON 和 `tempPath`。
+
+**触发过程与影响**　解析异常会跳过 `finishInstall()`，数据库保留同一条待恢复记录。下次启动重复失败，备份和迁移也会被阻止。
+
+**建议修复**　在 COMMITTED 阶段分开处理关键恢复与辅助任务文件。隔离损坏 JSON，规范化路径，跳过不可信 ZIP，记录原因。保留旧页救援和关键清理失败时的恢复记录。
+
+- [ ] **验收 H04**　构造坏 JSON、非法路径、不同任务 ID、带相对段的配置目录，验证可安全结束的事务清零，重启可进主界面，其他任务及目录外文件不变。
+
+### B07 · P1　用户取消归档下载后，后台协程可能把同一任务重新保存为暂停，重启后任务再次出现
+
+相关源码　[MainViewModel.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt)
+
+**代码位置与原因**　`MainViewModel.kt` 的进度回调用 `task.copy()` 更新界面。`cancelArchiveDownload()` 改的是这份副本，`launchArchiveTask()` 捕获取消异常时检查的是原对象。
+
+**触发过程与影响**　在一次进度刷新后点取消，原对象仍可能为 `DOWNLOADING`，后台于是保存 `PAUSED`，遗留临时 ZIP。
+
+**建议修复**　以任务 ID 和统一控制状态区分暂停、取消与已提交，界面副本只负责展示。
+
+- [ ] **验收 B07**　进度刷新后取消并重启，旧任务不得复活，未提交的临时文件按所有权清理。暂停后重启仍可续传，替换中断沿用事务恢复。
+
+### M07 · P1　归档进度与暂停、取消操作并发写入同一个临时文件，可能丢失或覆盖最新任务状态
+
+相关源码　[ArchiveTask.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTask.kt)
+
+**代码位置与原因**　`ArchiveTask.kt` 的 `ArchiveTaskStore.save()` 共用 `archive_task.json.tmp`，没有与 `clear()` 串行化，移动失败也不报告。
+
+**触发过程与影响**　进度写入与暂停重叠时，一个调用可能移动另一个调用的文件。旧进度晚于清除到达时还可能重新生成任务。文件系统不支持原子移动时保存也会失败。
+
+**建议修复**　与 B07 共用状态管理，串行保存和清除，拒绝过期快照。使用同目录唯一临时文件，处理不支持原子移动的文件系统，记录写入失败。
+
+- [ ] **验收 M07**　交错执行进度保存、取消、开启新任务，验证旧写入不能复活任务或覆盖新任务，失败后仍可读取上次有效记录。
+
+### M12 · P2　ZIP 图片实际解压大小超过声明值时，归档安装器可能写满磁盘后才报错
+
+相关源码　[ArchiveInstaller.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveInstaller.kt)
+
+**代码位置与原因**　`ArchiveInstaller.kt` 的 `extractPages()` 按 `entry.size` 累加预估空间，复制到文件后才比较大小和 CRC。
+
+**触发过程与影响**　若输入流实际产出超过声明大小，空间预检无法限制已经写入的字节。负大小是防御性检查项，尚未证实正常 ZIP 会返回负值。
+
+**建议修复**　拒绝负大小，保留总量溢出及空间检查，每次写入前限制累计字节，保留 CRC 和图片校验。
+
+- [ ] **验收 M12**　异常条目应在超限写入前终止，旧画廊完整。
+
+### L01 · P2　阅读 ZIP 或 7z 时，使用反斜杠分隔路径的隐藏图片可能被当作正文页
+
+相关源码　[ArchiveHandle.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ArchiveHandle.kt)、[ArchiveInstaller.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveInstaller.kt)
+
+**代码位置与原因**　`ArchiveHandle.kt` 的 `isImageEntry()` 只识别 `/`，安装器 `ArchiveInstaller.extractPages()` 另有一套扩展名筛选逻辑。
+
+**触发过程与影响**　例如 `__MACOSX\._01.jpg` 可能进入页列表，导致额外页或解码失败。
+
+**建议修复**　与 `ArchiveHandle.kt` 统一图片筛选，仅在判断时规范化分隔符，读取使用原始名称。
+
+- [ ] **验收 L01**　验证两种分隔符下的 __MACOSX、隐藏文件均被过滤，正常嵌套图片可读。
+
+### L03 · P3　恢复缺少 `totalBytes` 的旧归档任务时，未知大小被读为 0 字节
+
+相关源码　[ArchiveTask.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTask.kt)
+
+**代码位置与原因**　`ArchiveTask.kt` 的 `ArchiveTaskCodec.fromJson()` 调用 `getLongValue`，缺失字段时得到 0，而模型用 -1 表示未知。
+
+**触发过程与影响**　进度目前只判断是否大于 0，两者显示相同。需兼容旧任务并区分未知值与显式零值。
+
+**建议修复**　`ArchiveTaskCodec.fromJson()` 对缺失字段使用模型的默认值。
+
+- [ ] **验收 L03**　旧 JSON 缺少 `totalBytes` 时读为 -1，显式 0 和正值保持原值，未知大小不显示虚假进度。
+
+回归入口为 `ArchiveRecoveryTest`、`ArchiveInstallerTest`、`ArchiveTaskTest`。覆盖替换前、替换中、提交后强制终止及重复恢复。不得放宽 B01 的八位页名限制。
+
+### 恢复决策与故障注入
+
+从 `ArchiveRecoveryTest.prepare/advance/replace/verifyRestart` 复用临时目录。安装工作目录是画廊下的 `.eh-archive-<UUID>/`，内含 `new/`、`old/`、`transaction.json`。下载任务文件在配置目录，临时 ZIP 在其 `archive-tmp/` 下。两组文件生命周期不同。
+
+| 数据库阶段 | 重启时应保留的结果 | 如何验证 |
+|---|---|---|
+| EXTRACTING | 原页未替换 | 制造半写入的暂存页，恢复后原页内容不变 |
+| BACKING_UP、REPLACING、RESTORING | 完整旧画廊 | 分别在移动一个旧页、换入一个新页、恢复一半时中断。覆盖同名新旧页，比较文件内容 |
+| ROLLED_BACK | 已恢复的旧页 | 再次恢复只清理遗留工作目录 |
+| COMMITTED | 新页和已提交的库记录 | 损坏辅助任务文件不能撤销提交。旧版非页图片救援若发生冲突，保留事务供重试 |
+
+- **H04** 在 COMMITTED 后向配置目录写入仅一个左花括号的任务文件，重开仓储并调用 `recoverArchiveInstall`。基线在 `clearCommittedTask` 解析失败，`pendingInstall()` 非空，启动只能重试或退出。修复后连续恢复两次，检查新页内容、任务文件隔离结果和空事务。另测可解析但路径非法、任务 ID 不同、目录外同名 ZIP。任务 ID 不同的有效记录必须原样保留。真正的读写权限错误要与格式错误分开处理。
+- **B07 / M07** 在进度回调执行 `archiveTask = task.copy()` 后暂停后台读，点击取消。基线的 `cancelArchiveDownload` 修改 UI 副本，`launchArchiveTask` 的异常分支检查原对象，可能重新保存 PAUSED。让旧进度写入晚于取消或下一任务，验证 JSON、ZIP、UI 和重启状态。对照测试暂停应保留 ZIP。仅给 `save` 加锁无法阻止旧快照晚到，清除也要核对任务归属。检查 `cleanupArchiveTask` 与恢复路径使用一致的路径约束。
+- **M12 / L01 / L03** 对流拷贝单测传入声明 5 字节、实际 6 字节的输入，断言超限部分未写入。若 ZIP 库先拒绝异常条目，单测仍需覆盖拷贝上限。另测 `__MACOSX\._01.jpg`、`dir/.hidden.png` 和正常嵌套图片。旧任务样本仅移除 `totalBytes` 字段，确保测试失败原因不来自其他必填字段。
+
+## 第 3 批　数据库一致性与 Android 互通
+
+定位于 `platform/SqliteRepositories.kt`、`importer/AndroidDbImporter.kt` 和 `AndroidDbExporter.kt`。H01、L04 应先于 M09 完成。H05 可独立修复。
+
+### H01 · P0　重新查询黑名单、过滤规则或快捷搜索后丢失 ID，导致删除无效或更新变成新增
+
+相关源码　[SqliteRepositories.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt)
+
+**代码位置与原因**　`SqliteRepositories.kt` 的 `BlackListRepo.add()`、`FilterRepo.upsert()`、`QuickSearchRepo.upsert()` 在取得自增 ID 前就将对象序列化到 `data`。`getAll()` 只读 `data`。
+
+**触发过程与影响**　保存后刷新列表即可触发。新对象的 ID 为 null，`SettingsPane.kt` 的 `id?.let` 跳过删除，仓储再次保存时走 INSERT。
+
+**建议修复**　黑名单、过滤规则、快捷搜索查询 SQL 主键并回填对象，兼容旧 JSON。
+
+- [ ] **验收 H01**　插入后立即查询及重启后均可按原 ID 更新、删除。已有重复行不自动删除。
+
+### L04 · P1　导入 Android 快捷搜索时，仅评分或页数范围不同的搜索会被误判为同一条
+
+相关源码　[AndroidDbImporter.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/importer/AndroidDbImporter.kt)
+
+**代码位置与原因**　`AndroidDbImporter.kt` 的 `quickSearchKey()` 只包含模式、分类、关键词和高级搜索标志。
+
+**触发过程与影响**　相同关键词下的最低评分 3 星与 5 星会冲突。桌面优先可能跳过一条，修复 ID 回填后文件优先可能覆盖另一条。
+
+**建议修复**　使用结构化匹配键，纳入评分和页数上下限。
+
+- [ ] **验收 L04**　仅一个条件不同的两条搜索在两种冲突策略下均应保留。
+
+### M09 · P0　使用“文件优先”重复导入 Android 数据库时，过滤规则、黑名单和快捷搜索会重复新增
+
+相关源码　[AndroidDbImporter.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/importer/AndroidDbImporter.kt)
+
+**代码位置与原因**　`AndroidDbImporter.kt` 的 `importFilters()` 和 `importBlackList()` 只在桌面优先时跳过冲突，文件优先没有复用已有 ID。`importQuickSearch()` 还受 H01 影响。
+
+**触发过程与影响**　各插入一条再导出并导回，基线三类记录都从 1 条变成 2 条。先修 H01 和 L04，避免修好覆盖后误合并不同搜索。
+
+**建议修复**　按过滤模式和文本、黑名单名称、快捷搜索匹配键复用已有 ID，同一批次及时更新索引。
+
+- [ ] **验收 M09**　相同文件连续导入两次，三类记录数量稳定，文件优先更新内容，桌面优先保留本地内容。
+
+### H05 · P0　同一画廊有多页书签时，导出 Android 数据库会因主键冲突失败，原导出文件也已被删除
+
+相关源码　[AndroidDbExporter.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/importer/AndroidDbExporter.kt)
+
+**代码位置与原因**　`AndroidDbExporter.kt` 的 `export()` 先删除目标，`exportBookmarks()` 逐条插入。桌面以 `(gid, page)` 为主键，Android 的 `BOOKMARKS` 只允许每个 `GID` 一行。
+
+**触发过程与影响**　同一 gid 写入第二页时触发 `SQLITE_CONSTRAINT_PRIMARYKEY`。设置页能捕获异常并提示失败，却无法恢复先前删除的文件。
+
+**建议修复**　Android BOOKMARKS 仅允许每 gid 一条。建议导出最新书签，同时间按页码确定顺序，并提示合并数，保留桌面全部书签。先写同目录临时数据库，提交、关闭、校验后再安全替换。
+
+- [ ] **验收 H05**　验证多页导出可回读，写入或替换失败时原目标字节不变。
+
+### M08 · P2　嵌套调用 `SqliteRepositories.inTransaction()` 时，内层提交使外层回滚无法撤销已写入数据
+
+相关源码　[SqliteRepositories.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt)
+
+**代码位置与原因**　`SqliteRepositories.kt` 第 114–126 行在同一连接上无条件 `commit()`，异常时直接调用 `rollback()`。
+
+**触发过程与影响**　内层成功后让外层抛错，内层写入仍在。回滚本身失败还会遮蔽原异常。此场景已在构造测试中复现，未发现现有业务嵌套调用。
+
+**建议修复**　如无嵌套需求，显式拒绝嵌套，确有需要时用保存点。保留原始异常并附加回滚异常。
+
+- [ ] **验收 M08**　验证外层失败后无内层写入残留，后续事务可用。
+
+### L05 · P2　保存阅读进度时，本地库可能覆盖刚修改的标签或重新插入刚删除的画廊
+
+相关源码　[SqliteRepositories.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt)
+
+**代码位置与原因**　`SqliteRepositories.kt` 的 `LibraryRepo.updateProgress()` 分别调用 `get()` 和 `upsert()`，各自加锁，但两次操作之间允许其他写入。
+
+**触发过程与影响**　若用户在读取后、写回前删除记录，旧对象会被重新插入。并发修改其他字段也可能被整行写回覆盖。
+
+**建议修复**　在同一锁内完成读取、更新、写入，处理迟到的旧进度。
+
+- [ ] **验收 L05**　并发删除后记录不复活，其他字段不回退。
+
+回归入口为 `SqliteRepositoriesTest`、`AndroidDbImporterTest`、`AndroidDbExporterTest`。使用临时库，保留旧记录缺 ID、重复导入及 Android 单书签主键样本。
+
+### H01 最小复现
+
+`BlackListRepo.add`、`FilterRepo.upsert` 和 `QuickSearchRepo.upsert` 先序列化对象再取自增 ID。现有 `historyFiltersAndBlackList`、`quickSearchCrud` 使用插入时的原对象删除，无法覆盖重新打开设置页的情况。可在 `SqliteRepositoriesTest` 的临时空库加入以下断言，再扩展到三种实体。
+
+```kotlin
+@Test
+fun filterIdSurvivesReloadAndUpdate() {
+    val (repos, file) = open()
+    try {
+        val id = repos.use {
+            val inserted = Filter(0, "blocked")
+            it.filters().upsert(inserted)
+            requireNotNull(inserted.id)
+        }
+        SqliteRepositories(file).use {
+            val filters = it.filters()
+            val loaded = filters.getAll().single()
+            assertEquals(id, requireNotNull(loaded.id)) // 基线在这里读到 null
+            loaded.enable = false
+            filters.upsert(loaded)
+            val updated = filters.getAll().single()
+            assertEquals(id, requireNotNull(updated.id))
+            assertFalse(requireNotNull(updated.enable))
+            filters.delete(id)
+            assertTrue(filters.getAll().isEmpty())
+        }
+    } finally {
+        Files.deleteIfExists(file)
+    }
+}
+```
+
+旧库用例应直接准备 SQL id 非空、data 缺 id 或含过期 id 的行。新建按 ID 读取的查询辅助方法时，保留其他表只查 data 的列序。设置页使用 `id?.let`，验收要刷新列表确认确实删除，不能只检查点击时无异常。
+
+### 导入导出测试数据
+
+| 编号 | 输入与动作 | 需要检查的结果 |
+|---|---|---|
+| L04 | 在 `AndroidDbImporterTest.createAndroidDb` 中加入 mode、category、keyword、advanceSearch 相同的行，分别只改 minRating、pageFrom、pageTo | 三组差异均能区分。不要仅用名称或字符串拼接代替结构化条件 |
+| M09 | 桌面已有禁用规则和旧黑名单原因，文件中相同键改为启用和新原因，快捷搜索相同条件但名称更新。分别在两份初始库运行 FILE_WINS、DESKTOP_WINS，各重复两次 | 核对每类记录的条数、ID 和具体字段。文件优先保留原 ID 并更新内容，桌面优先不改原内容。再测文件内部同键重复 |
+| H05 | gid 55 的第 3、9 页分别设 time 200 和 100，另加一条其他 gid。目标预放可读取的旧导出库 | 建议保留第 3 页，导出共两行。现有查询按时间倒序，直接 INSERT OR REPLACE 会让旧书签最后覆盖新书签。模拟写入中断和 Windows 目标占用，比较旧库完整字节并重开查询 |
+| M08 | 外层插入 A，内层插入 B，外层抛错 | 外层回滚后 A、B 均不存在。若禁止嵌套则在内层写入前拒绝。保留原异常并验证连接后续可写 |
+| L05 | 进度读取后安排同 gid 删除或标签更新，并提交一次更早时间的进度 | 最终结果应符合串行执行，删除不复活，标签不丢失，旧进度不覆盖新进度 |
+
+导出失败当前由 `SettingsPane` 捕获。H05 的关键检查是旧目标能否恢复。临时库关闭前不要发布，失败清理只针对本次创建的文件。
+
+## 第 4 批　安全重下与分辨率
+
+定位于 `MainViewModel.kt` 的本地库批量重下、下载列表 `redownload`、`completeLibraryDownloads` 和下载结果同步逻辑。
+
+### B06 · P0　切换原图与普通档重新下载时，客户端会先删画廊文件，可能误删用户文件或混入旧分辨率页面
+
+相关源码　[MainViewModel.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt)
+
+**代码位置与原因**　`MainViewModel.kt` 的 `redownloadLibraryItemsReverse()` 和 `redownload()` 都在停止旧任务前遍历删除普通文件，未检查 `child.delete()` 的结果。
+
+**触发过程与影响**　用户笔记或自存图片也会被删。若旧页被 Windows 占用而删除失败，下载器可能把残留页当作已完成而跳过。新下载中断还可能导致原画廊不完整。
+
+**建议修复**　两个入口统一停止并等待同 gid 旧写入结束。新页下载到独立目录，完整校验后再可恢复地替换，只操作程序管理的页文件。禁止遍历删除目录下全部普通文件。
+
+- [ ] **验收 B06**　两个入口都要覆盖文件占用、断网、取消、空间不足和替换中强杀。失败可恢复旧画廊，成功无旧页混入，用户图片、笔记及阅读进度保留。
+
+### B10 · P1　按默认分辨率补下载缺页时，任务刚入队就把整个画廊标成了本次下载的档位
+
+相关源码　[MainViewModel.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt)、[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java)
+
+**代码位置与原因**　`MainViewModel.kt` 的 `completeLibraryDownloads()` 入队后立即改写 `LibraryItem.imageMode`，`DownloadEngine` 又用任务档位记录和恢复下载。
+
+**触发过程与影响**　已有 99 页原图，仅缺 1 页，默认档位为普通图。即使补全失败，整本也可能显示为普通图，导致下次反向重下选择错误。
+
+**建议修复**　分离请求档位与已落盘状态，保持按默认档位补缺页的行为。完成后依据实际结果更新，混合或无法确认时不得声称全本同档。
+
+- [ ] **验收 B10**　测试 99 页原图补 1 页普通图、同档补全、失败及重启，验证下载列表、本地库和下次重下方向一致。
+
+补充跨模块集成测试。保留 B03 对损坏页重新下载、有效页跳过及单页安全发布的保证。
+
+### 两条入口共用一套文件样本
+
+在临时画廊放置可区分内容的 `00000001.jpg`、`00000002.png`、`.ehviewer`、用户的 `1.jpg`、`notes.txt` 和子目录，记录每个文件的内容。通过假下载返回与旧页不同的图片，至少一页改变扩展名。
+
+- **B06** 同时检查 `redownloadLibraryItemsReverse`（约 2839 行）和 `redownload`（约 3253 行）。当前两个入口都在 `engine.delete` 前调用 `child.delete()` 且忽略返回值。让旧请求在新任务入队后返回，或让 Windows 独占第二页，验证不会跳过残留旧页后宣告成功。成功后同页只应有一种有效扩展名，用户文件逐字节不变。失败时检查实际旧页仍可阅读。
+- **B10** 跟踪 `completeLibraryDownloads` → `DownloadEngine.enqueue/startTask` → `MainViewModel` 同步下载结果到本地库。引擎还用 `isOriginTask` 恢复下载档位，直接把任务字段改成未知会影响续传。先构造 3 页样本，第 1、3 页原图，第 2 页缺失，默认普通档。检查入队、失败、重启、成功四个时点。未知来源可保守显示未知，已有页不可因补全被清掉。
+- 如复用归档替换代码，注意 `archive_install` 是单槽记录，普通重下与归档不能覆盖彼此的恢复记录。普通任务结束也不能误清另一归档的任务 JSON 或 ZIP。
+
+## 第 5 批　数据目录与持久化
+
+### B05 · P1　迁移数据目录中断后重试，客户端会把半成品当成完整库，漏掉 Cookie、设置或标签
+
+相关源码　[DesktopDataDirectoryMigration.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/DesktopDataDirectoryMigration.kt)
+
+**代码位置与原因**　`DesktopDataDirectoryMigration.kt` 的 `switchDesktopDataDirectory()` 先备份 `ehviewer.db`，再复制其他数据。重试发现目标数据库存在即进入复用分支。
+
+**触发过程与影响**　在复制 Cookie 时中断，再次选择同一目标即可触发。另有暂停的归档任务时，当前复制列表未包含任务 JSON 和临时 ZIP，切换后无法从新目录续传。
+
+**建议修复**　`DesktopDataDirectoryMigration.kt` 区分未完成迁移和用户已有库。用暂存及完成标记，校验数据库、Cookie、设置、标签后再切换。对暂停归档建议先阻止切换并说明原因，或完整迁移任务与 ZIP 并重定位路径。
+
+- [ ] **验收 B05**　逐步注入失败后重试，验证源目录可用、目标数据齐全，已有目标库不被覆盖，暂停任务不丢失。
+
+### H06 · P1　保留当前数据目录并更改下载路径后，再保存其他设置可能把下载路径改回旧值
+
+相关源码　[DesktopDataDirectoryMigration.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/DesktopDataDirectoryMigration.kt)、[PropertiesKeyValueStore.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/PropertiesKeyValueStore.kt)
+
+**代码位置与原因**　`DesktopDataDirectoryMigration.kt` 的 `writeDownloadLocation()` 直接修改 `settings.properties`，运行中的 `PropertiesKeyValueStore` 仍持有旧值。
+
+**触发过程与影响**　在应用数据目录对话框重新选择当前目录，把下载位置从 A 改为 B，重启之前再保存另一项设置。`persist()` 整体写回内存配置，重启后下载位置又变成 A。
+
+**建议修复**　同一数据目录通过运行中的设置存储写入，保持重启生效约定。
+
+- [ ] **验收 H06**　修改下载路径后再修改其他设置，重启确认两项均生效，当前任务未中途换目录。
+
+### M06 · P1　保存设置或画廊元数据时异常退出，可能截断 `settings.properties` 或 `.ehviewer`
+
+相关源码　[PropertiesKeyValueStore.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/PropertiesKeyValueStore.kt)、[SpiderInfo.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderInfo.java)
+
+**代码位置与原因**　`PropertiesKeyValueStore.persist()` 和 `SpiderInfo.writeNewSpiderInfoToLocal()` 直接打开正式文件覆写，打开后旧内容已被截断。
+
+**触发过程与影响**　磁盘写满、客户端被终止或 `SpiderInfo.write()` 遇到空 token 时，可能只剩部分内容，导致设置、阅读进度或页面 Token 丢失。
+
+**建议修复**　`PropertiesKeyValueStore.kt` 和 `SpiderInfo.java` 写前校验，使用唯一临时文件，关闭成功后安全替换，写入异常不能被吞掉后继续发布。
+
+- [ ] **验收 M06**　模拟空 token、写入失败和强杀，旧文件仍能完整读取。
+
+### H02 · P1　续传画廊时，`SpiderQueen` 只读 `.ehviewer` 文件头，可能用不完整的页面 Token 表覆盖原记录
+
+相关源码　[SpiderQueen.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderQueen.java)、[SpiderInfo.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderInfo.java)
+
+**代码位置与原因**　`SpiderQueen.getSpiderInfoLocked()` 调用 `SpiderInfo.getSpiderInfo(GalleryInfo)`，后者使用 `readHeader()`，因此内存中的 `pTokenMap` 为空。
+
+**触发过程与影响**　`setDetail()` 仅合并预览页的 Token 就调用 `persistLocked()`，原有其他页的 Token 可能丢失，后续补页需重新请求网络。已下载图片本身不受影响。
+
+**建议修复**　`SpiderInfo.getSpiderInfo(GalleryInfo)` 为下载读取完整 Token，扫描仍可只读头。
+
+- [ ] **验收 H02**　预置多页 Token 后加载、合并部分预览、保存并重开，未覆盖的 Token 仍在，不重复请求已有页 Token。
+
+### M05 · P1　画廊标题含控制字符、末尾句点或过长时，Windows 可能无法创建下载目录
+
+相关源码　[SpiderDen.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderDen.java)
+
+**代码位置与原因**　`SpiderDen.sanitizeFilename()` 只替换部分保留字符并执行 `trim()`，没有处理内部控制字符、尾点或过长的目录名。
+
+**触发过程与影响**　使用这类标题首次下载时，路径可能无效或与预期目录名不同。清洗规则改变后还需确保旧下载目录可定位。
+
+**建议修复**　`SpiderDen.java` 处理控制字符、尾点和长度，保留 gid，优先沿用已记录的合法目录名。
+
+- [ ] **验收 M05**　验证长标题、特殊字符和既有目录均可继续下载。
+
+回归入口为 `DesktopDataDirectoryMigrationTest`、`SpiderInfoTest`、`SpiderDenTest`，新增设置文件故障注入测试。
+
+### 迁移中断与写盘测试
+
+| 编号 | 最小操作序列 | 易漏边界 |
+|---|---|---|
+| B05 | 在临时源目录准备库、Cookie、设置、标签。让 `backupTo` 成功后在复制 Cookie 时失败，修复故障再向同一目标迁移 | 基线只判断 `ehviewer.db` 存在，第二次直接复用半成品。校验目录指针只在完整成功后更新。无迁移标记的已有库不得按半成品删除。暂停下载与 `pendingInstall()` 是两种状态 |
+| H06 | 调用三参数 `switchDesktopDataDirectory`，target 为当前目录，下载路径 A 改 B。用运行中的 `settings()` 写入无关设置，再重新打开文件 | 仅检查刚修改后的磁盘值会漏报。直接调用 `updateDownloadDirectory` 还会立即换掉 storage，需核对运行任务行为 |
+| M06 | 使用有效旧文件，分别在写入、关闭、替换阶段注入异常，再重开解析 | `SpiderInfo.write(OutputStream)` 内部捕获 IOException，外层必须能知道写入失败。空 token 应在打开输出流前处理 |
+| H02 | 用项目已有合法 Token 样本写入至少两页，重建 Queen，调用 `setDetail` 只提供一页预览，再用 `SpiderInfo.read` 检查另一页 | `getSpiderInfo(GalleryInfo)` 当前走 `readHeader`，不要误改 `GalleryDetail` 重载或扩大扫描开销 |
+| M05 | 用内部控制字符、结尾多个点、长中文及 emoji 标题创建目录，再用旧 dirname 映射打开已下载画廊 | 保留 gid 前缀和完整字符，为页名与临时目录预留路径空间。已有合法映射不得因标题变化而失效 |
+
+## 第 6 批　网络请求与界面状态
+
+### M03 · P1　图片候选地址全部失败后，`SpiderQueen` 取得 API 换源参数却没有发起下一次请求
+
+相关源码　[SpiderQueen.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderQueen.java)
+
+**代码位置与原因**　`SpiderQueen.fetchPageBytes()` 的网页换源分支已有 `continue`，但 API 分支在追加 `nl` 后直接 `break`。`tryCandidates()` 只记录候选异常，外层 `lastError` 从未赋值。
+
+**触发过程与影响**　仅 API 返回 `skipHathKey` 时，页面本可换源重试却直接失败，调用者还可能只收到通用解析错误。
+
+**建议修复**　`SpiderQueen.fetchPageBytes` 对 API 返回的有效换源键继续有限重试，避免重复追加参数，保留真实异常和取消语义。
+
+- [ ] **验收 M03**　验证网页换源、仅 API 换源、全部失败与取消四条路径。
+
+### B08 · P1　快速切换搜索或画廊详情时，较晚返回的旧请求可能覆盖当前页面或混入旧分页
+
+相关源码　[MainViewModel.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt)
+
+**代码位置与原因**　`MainViewModel.kt` 的 `loadList()` 和 `openDetail()` 分别启动请求，网络结果写回时未核对当前请求。`currentDetailGid` 只保护了部分本地查询。
+
+**触发过程与影响**　先请求 A 再请求 B，B 成功后 A 才返回。A 的内容、错误或分页链接可能写入 B 的界面。
+
+**建议修复**　`MainViewModel.loadList/openDetail` 分别管理请求序号和取消，分页绑定当前查询。
+
+- [ ] **验收 B08**　令 A 晚于 B 成功或失败，验证 B 的内容、加载状态、错误及下一页链接都不被 A 覆盖。
+
+### B09 · P1　手动保存无效 Cookie 后，设置页仍显示已登录，重启后也可能保留错误状态
+
+相关源码　[SettingsPane.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/SettingsPane.kt)
+
+**代码位置与原因**　`SettingsPane.kt` 在调用 `EhEngine.getFavorites()` 验证凭证之前就执行 `CoreSettings.setLogin(true)` 并更新 `loggedIn`。
+
+**触发过程与影响**　认证失败分支只修改提示信息。明确拒绝凭证与暂时网络超时需分开处理，退出后迟到的验证结果也不应恢复登录。
+
+**建议修复**　`SettingsPane.kt` 区分已保存、待验证、已登录和认证失效。
+
+- [ ] **验收 B09**　确认成功后再持久化登录状态。验证无效凭证、超时、成功、退出后旧回调迟到及重启，网络失败不清除有效凭证。
+
+### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
+
+相关源码　[Thumbnails.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/Thumbnails.kt)
+
+**代码位置与原因**　`Thumbnails.kt` 的 `ThumbnailLoader.memory` 无淘汰上限。`load()` 捕获所有异常并向共享请求返回 null，`Thumbnail()` 用同一 null 表示加载中和失败。
+
+**触发过程与影响**　首个加载组件退出可能影响其他等待同一 URL 的组件。`writeCache()` 写入或移动失败时还可能遗留临时文件。
+
+**建议修复**　`Thumbnails.kt` 按位图字节预算淘汰，隔离共享请求和单个调用者取消，提供失败与重试状态，清理临时文件。
+
+- [ ] **验收 M01**　滚动大量不同图片后缓存受限，同 URL 首个组件退出不影响其他组件，加载失败停止转圈。
+
+使用可控制响应顺序的假请求，结合 `SpiderQueenTest` 和界面状态测试。保留 B04 的跨画廊缓存隔离及旧会话取消测试。
+
+### 异步请求复现矩阵
+
+- **M03** 假请求让网页候选失败且无网页换源键，返回 showKey，API 图片也失败但带 skipHathKey。第二次网页请求必须含正确的 `nl` 并可成功。原网页分支已有 continue，API 分支在追加参数后直接 break。另测重复键、全部失败时的原始异常和 509 专用错误。
+- **B08** 列表 A 发出追加页请求后切换到 B，先返回 B 再释放 A。检查列表条目、nextHref、loading、error。详情同样测试 A→B 及同 gid 连续刷新，让老请求最后失败。当前 `currentDetailGid` 只保护部分本地状态，网络成功和失败分支也要校验。
+- **B09** 从 `SettingsPane.kt` 的手动 Cookie 保存分支开始，当前在 `EhEngine.getFavorites` 前已写入登录标记。分别模拟明确认证失败、超时、成功后退出、验证中退出再收到成功，核对界面和重启后的 `CoreSettings.isLogin()`。保留其他登录入口，测试使用假凭证。
+- **M01** 两个组件请求相同 URL，让第一个在网络返回前离开，第二个仍应获得结果或可重试的失败态。大量不同 URL 用固定尺寸位图验证缓存预算，另测 `clear()`、写盘失败及同组件切换 URL。仅重新抛出取消异常而未完成共享 deferred 会让等待者挂起。
+
+## 第 7 批　资源与缓存维护
+
+### L06 · P2　启动下载引擎或初始化 Cookie 数据库失败时，已创建的工作线程或 SQLite 连接可能未释放
+
+相关源码　[DesktopDownloads.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/DesktopDownloads.kt)、[SqliteCookieStore.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteCookieStore.kt)
+
+**代码位置与原因**　`DesktopDownloads.get()` 创建引擎后才调用 `resumePending()`，成功后才保存实例。`SqliteCookieStore` 建立连接后才执行建表语句。
+
+**触发过程与影响**　分别在恢复任务和建表时抛错，调用方拿不到实例来关闭资源，重试可能留下多个工作线程或仍被占用的数据库文件。
+
+**建议修复**　`DesktopDownloads.kt` 在恢复任务失败时关闭新引擎，`SqliteCookieStore.kt` 在建表失败时关闭连接。
+
+- [ ] **验收 L06**　注入异常后可重新初始化，后台线程不累积，Windows 下数据库文件可重新打开和移动。
+
+### M10 · P3　阅读缓存维护任务被执行器拒绝后，后续容量校准和超额淘汰可能一直不再运行
+
+相关源码　[ReadPageCache.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ReadPageCache.kt)
+
+**代码位置与原因**　`ReadPageCache.kt` 的 `PageDiskCache.scheduleMaintenance()` 在 `executor.execute()` 前设 `running = true`，正常复位逻辑位于提交的任务内部。
+
+**触发过程与影响**　若执行器在接收前抛错，后续调度只设置 `requested` 并返回。默认 IO 执行器下尚未观察到拒绝，需用可控执行器验证。
+
+**建议修复**　`ReadPageCache.kt` 在提交失败时复位运行标记并允许重试。
+
+- [ ] **验收 M10**　向 `ReadPageCacheTest` 注入首次拒绝、第二次接受的执行器，确认后续校准和淘汰可运行。
+
+### 可重复的异常路径
+
+- **L06** `DownloadEngine` 构造时已经启动 worker。让 `resumePending()` 抛错后重试 `DesktopDownloads.get()`，检查失败实例已关闭且只有新实例消费任务。Cookie 存储则在连接建立后、建表完成前模拟失败，检查连接已关闭。测试不要关闭正常共享实例。
+- **M10** 复用 `ReadPageCacheTest` 的假时钟和执行器，首次在 `execute` 接收任务前抛出拒绝异常，第二次实际运行。检查 `running/requested` 能恢复，触发超额后容量确实下降。只在 Runnable 内部使用 finally 覆盖不到提交失败。
+
+## 未纳入修复的两项
+
+| 编号 | 当前判断 | 重新评估条件 |
+|---|---|---|
+| L02 | 安装遵循 ZIP 条目顺序，本地阅读按名称排序。直接按字符串排序可能把第 10 页排到第 2 页前。 | 用真实归档与在线页序比对，覆盖乱序、无补零数字及非数字文件名，再决定排序规则。 |
+| M11 | 当前阅读调用已对归档读取加锁，会话结束后关闭句柄。共享请求属于会话并立即等待，未发现活动会话永久残留。 | 新增并行读取入口，或能复现同一活动会话取消后无法再次加载时重审。 |
+
+## 已修复基线与交付检查
+
+| 原编号 | 已修复行为 | 关键提交 |
+|---|---|---|
+| B01 | 归档暂存、失败回滚、进程中断恢复及保护非页文件 | `fed35c70`、`e3c6ecaf`、`000409fd` |
+| B02 | 已删除下载任务不被旧线程重新写回 | `21e4731c` |
+| B03 | 单页安全写入及补全修复残缺图片 | `a29cfd00` |
+| B04 | 阅读会话隔离及缓存读写保护 | `699d8863`、`96633d1f`、`ddee964d`、`87bda901`、`33a944ee` |
+
+### 测试命令与完成记录
+
+在仓库根目录使用 PowerShell 和 JDK 21，环境配置见 [RUN_DESKTOP.md](RUN_DESKTOP.md)。以下为现有测试类的筛选命令。新增用例需放进对应类或加上新的 `--tests` 参数。测试类存在不代表已经覆盖上文缺陷。
+
+```powershell
+# H01、L04、M09、H05、M08、L05
+.\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
+# H04、B07、M07、M12、L01、L03
+.\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTaskTest" --configure-on-demand
+# H03、M02、M04、M03、H02、M05 和重下相关的核心回归
+.\gradlew.bat :core:test --tests "*DownloadEngineTest" --tests "*SpiderQueen*Test" --tests "*SpiderInfoTest" --tests "*SpiderDenTest" --configure-on-demand
+# 目录切换、阅读缓存及阅读会话回归
+.\gradlew.bat :desktop:test --tests "*DesktopDataDirectoryMigrationTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
+```
+
+每批先补失败用例，记录基线的失败断言，再修复并运行相关测试。文件测试使用独立临时目录，竞态测试用阻塞点控制顺序，设置等待超时并在 finally 释放阻塞。强杀仅针对测试启动的子进程。合并前执行两个模块的完整测试。
+
+```powershell
+.\gradlew.bat :core:test :desktop:test --configure-on-demand
+```
+
+涉及文件占用、强杀恢复、目录切换的批次另做 Windows 实机验证。勾选条目时追加修复提交、测试名称、实测结果和未覆盖条件。架构拆分单独评估，不作为修复前提。
+
+| 编号 | 修复提交或工作区状态 | 基线失败表现 | 回归用例及结果 | Windows 实测与剩余风险 |
+|---|---|---|---|---|
+| 待填写 | — | — | — | — |
