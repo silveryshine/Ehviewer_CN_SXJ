@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,7 +117,7 @@ fun App(
                         Route.Watched -> WatchedPane(viewModel)
                         Route.Settings -> SettingsPane(viewModel)
                         is Route.Detail -> GalleryDetailPane(viewModel, route.info)
-                        is Route.Reader -> ReaderPane(viewModel)
+                        is Route.Reader -> key(viewModel.readerState?.session) { ReaderPane(viewModel) }
                     }
                 }
                 }

@@ -6,11 +6,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
+internal interface ReaderPageStore : PageCacheReader {
+    fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray)
+    fun remove(gid: Long, index: Int, originImage: Boolean)
+}
+
 /**
  * 在线阅读页缓存：与正式下载目录分离，不创建下载记录。
  * 下载任务通过 PageCacheReader 优先复用同 gid / 页 / 档位的缓存。
  */
-object ReadPageCache : PageCacheReader {
+internal object ReadPageCache : ReaderPageStore {
 
     private const val MAX_BYTES = 1L * 1024 * 1024 * 1024
 
@@ -40,7 +45,7 @@ object ReadPageCache : PageCacheReader {
         }
     }
 
-    fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
+    override fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
         try {
             val file = cacheFile(gid, index, originImage)
             Files.createDirectories(file.parent)
@@ -57,7 +62,7 @@ object ReadPageCache : PageCacheReader {
         }
     }
 
-    fun remove(gid: Long, index: Int, originImage: Boolean) {
+    override fun remove(gid: Long, index: Int, originImage: Boolean) {
         runCatching { Files.deleteIfExists(cacheFile(gid, index, originImage)) }
     }
 

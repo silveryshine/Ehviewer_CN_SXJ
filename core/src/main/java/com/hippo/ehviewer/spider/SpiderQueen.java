@@ -74,8 +74,11 @@ public final class SpiderQueen implements AutoCloseable {
     private volatile int mPages;
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient) {
-        this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS,
-                com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage(), null);
+        this(storage, galleryInfo, httpClient, com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
+    }
+
+    public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient, boolean originImage) {
+        this(storage, galleryInfo, new OkHttpPageFetcher(httpClient), DEFAULT_THREADS, originImage, null);
     }
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads) {
