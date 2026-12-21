@@ -1,6 +1,8 @@
 package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import java.util.UUID
 import org.jetbrains.skia.Image
 import org.slf4j.LoggerFactory
 import java.io.IOException
@@ -11,7 +13,7 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.ZipFile
 
-private val pageName = Regex("""\d+\.(jpg|jpeg|png|gif|webp)""", RegexOption.IGNORE_CASE)
+internal val pageName = Regex("""\d+\.(jpg|jpeg|png|gif|webp)""", RegexOption.IGNORE_CASE)
 private val log = LoggerFactory.getLogger("ArchiveInstaller")
 
 internal fun verifyArchiveDirectory(dir: Path) {
@@ -34,59 +36,59 @@ internal fun installArchive(
     zip: Path,
     target: Path,
     expectedPages: Int,
+    repos: SqliteRepositories,
+    taskId: Long,
     checkActive: () -> Unit,
     commit: (Int) -> Unit,
 ): Int {
     Files.createDirectories(target)
-    val work = Files.createTempDirectory(target, ".eh-archive-")
-    var keepBackup = false
+    val work = target.toAbsolutePath().normalize().resolve(".eh-archive-${UUID.randomUUID()}")
+    val entry = ArchiveJournal(work, taskId)
+    repos.beginInstall(entry)
+    val count: Int
     try {
+        Files.createDirectory(work)
         verifyArchiveDirectory(work)
-        val backup = Files.createDirectory(work.resolve("old"))
-        val pages = extractPages(zip, work, expectedPages, checkActive)
+        Files.createDirectory(entry.backup)
+        Files.createDirectory(entry.staged)
+        val pages = extractPages(zip, entry.staged, expectedPages, checkActive)
+        count = pages.size
         val old = Files.list(target).use { stream ->
             stream.filter { pageName.matches(it.fileName.toString()) && Files.isRegularFile(it, NOFOLLOW_LINKS) }
                 .toList()
         }
-        val saved = mutableListOf<Path>()
-        val installed = mutableListOf<Path>()
-        try {
-            for (file in old) {
-                checkActive()
-                saved.add(Files.move(file, backup.resolve(file.fileName)))
-            }
-            for (file in pages) {
-                checkActive()
-                installed.add(Files.move(file, target.resolve(file.fileName)))
-            }
+        entry.writePlan(old, pages)
+        repos.advanceInstall(work, InstallPhase.BACKING_UP)
+        for (file in old) {
             checkActive()
-            commit(pages.size)
-        } catch (failure: Throwable) {
-            fun recover(action: () -> Unit) {
-                try {
-                    action()
-                } catch (e: Exception) {
-                    keepBackup = true
-                    failure.addSuppressed(e)
-                }
-            }
-            for (file in installed) recover { Files.deleteIfExists(file) }
-            for (file in saved) recover { Files.move(file, target.resolve(file.fileName)) }
-            if (keepBackup) throw IOException("回滚未完成，保留的备份位于 $backup", failure)
-            throw failure
+            Files.move(file, entry.backup.resolve(file.fileName))
         }
-        return pages.size
-    } finally {
-        if (!keepBackup) {
-            try {
-                Files.walk(work).use { paths ->
-                    paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-                }
-            } catch (e: IOException) {
-                log.warn("无法清理归档临时目录 $work", e)
-            }
+        repos.advanceInstall(work, InstallPhase.REPLACING)
+        for (file in pages) {
+            checkActive()
+            Files.move(file, target.resolve(file.fileName))
         }
+        checkActive()
+        repos.inTransaction {
+            commit(count)
+            repos.advanceInstall(work, InstallPhase.COMMITTED)
+        }
+    } catch (failure: Throwable) {
+        try {
+            recoverArchiveInstall(repos)
+        } catch (recovery: Exception) {
+            recovery.addSuppressed(failure)
+            throw recovery
+        }
+        throw failure
     }
+    // A cleanup error after commit must never trigger rollback.
+    try {
+        recoverArchiveInstall(repos)
+    } catch (e: IOException) {
+        log.warn("归档已提交，下次启动将重试清理 $work", e)
+    }
+    return count
 }
 
 private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -> Unit): List<Path> =

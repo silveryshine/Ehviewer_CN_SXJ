@@ -111,7 +111,25 @@ fun main(args: Array<String>) {
             }
         }
     }
-    DesktopBootstrap.init(args)
+    val platform = DesktopBootstrap.init(args)
+    // Resolve interrupted file replacements before starting any reader or download worker.
+    while (true) {
+        try {
+            com.hippo.ehviewer.desktop.archive.recoverArchiveInstall(platform.repositories)
+            break
+        } catch (e: Exception) {
+            org.slf4j.LoggerFactory.getLogger("EhViewer.Bootstrap").error("Archive recovery failed", e)
+            val choice = javax.swing.JOptionPane.showOptionDialog(
+                null, "${e.message}\n请检查磁盘连接、文件占用和目录权限后重试。退出将保留恢复记录。",
+                "归档恢复未完成", javax.swing.JOptionPane.DEFAULT_OPTION,
+                javax.swing.JOptionPane.WARNING_MESSAGE, null, arrayOf("重试", "退出"), "重试",
+            )
+            if (choice != 0) {
+                platform.close()
+                return
+            }
+        }
+    }
     if (instance.status == SingleInstanceStatus.LOCK_UNAVAILABLE) {
         org.slf4j.LoggerFactory.getLogger("EhViewer.Bootstrap").warn(
             "Continuing without single-instance lock: path={} reason={}",

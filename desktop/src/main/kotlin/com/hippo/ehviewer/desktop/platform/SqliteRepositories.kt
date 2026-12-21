@@ -1,6 +1,8 @@
 package com.hippo.ehviewer.desktop.platform
 
 import com.alibaba.fastjson.JSON
+import com.hippo.ehviewer.desktop.archive.ArchiveJournal
+import com.hippo.ehviewer.desktop.archive.InstallPhase
 import com.hippo.ehviewer.core.repo.BlackListRepository
 import com.hippo.ehviewer.core.repo.BookmarkRepository
 import com.hippo.ehviewer.core.repo.DownloadRepository
@@ -55,6 +57,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS bookmarks (gid INTEGER, page INTEGER, time INTEGER, data TEXT NOT NULL, PRIMARY KEY (gid, page))")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS gallery_tags (gid INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS library (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
+            statement.executeUpdate("CREATE TABLE IF NOT EXISTS archive_install (slot INTEGER PRIMARY KEY CHECK(slot=1), work TEXT NOT NULL, task INTEGER NOT NULL, phase TEXT NOT NULL)")
         }
     }
 
@@ -77,9 +80,35 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         target.parent?.let { Files.createDirectories(it) }
         val escaped = target.toAbsolutePath().toString().replace("'", "''")
         synchronized(lock) {
+            check(pendingInstall() == null) { "归档替换尚未结束，暂时无法备份数据库" }
             connection.createStatement().use { it.execute("VACUUM INTO '$escaped'") }
         }
     }
+
+    // The desktop supports one archive at a time. Never overwrite an unresolved install.
+    internal fun beginInstall(journal: ArchiveJournal) {
+        execute("INSERT INTO archive_install VALUES(1, ?, ?, ?)", journal.work.toString(), journal.taskId, journal.phase.name)
+    }
+
+    internal fun pendingInstall(): ArchiveJournal? = synchronized(lock) {
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT work, task, phase FROM archive_install WHERE slot=1").use { rows ->
+                if (!rows.next()) null else ArchiveJournal(
+                    Path.of(rows.getString(1)), rows.getLong(2), InstallPhase.valueOf(rows.getString(3)),
+                )
+            }
+        }
+    }
+
+    internal fun advanceInstall(work: Path, phase: InstallPhase) = synchronized(lock) {
+        connection.prepareStatement("UPDATE archive_install SET phase=? WHERE work=?").use { ps ->
+            ps.setString(1, phase.name)
+            ps.setString(2, work.toString())
+            check(ps.executeUpdate() == 1) { "归档事务记录已丢失：$work" }
+        }
+    }
+
+    internal fun finishInstall(work: Path) = execute("DELETE FROM archive_install WHERE work=?", work.toString())
 
     /** 导入事务：失败自动回滚，成功提交。 */
     fun <T> inTransaction(block: () -> T): T = synchronized(lock) {

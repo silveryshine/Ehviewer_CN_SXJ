@@ -4,18 +4,26 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.File
+import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CancellationException
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.imageio.ImageIO
 
 class ArchiveInstallerTest {
     @get:Rule val tmp = TemporaryFolder()
+    private fun installArchive(zip: Path, target: Path, pages: Int, check: () -> Unit, commit: (Int) -> Unit) =
+        SqliteRepositories(tmp.root.toPath().resolve("ehviewer.db")).use {
+            installArchive(zip, target, pages, it, 1L, check, commit)
+        }
     private val target by lazy { tmp.newFolder("gallery").toPath() }
     private val old by lazy { Files.writeString(target.resolve("00000001.jpg"), "old") }
     private val png = ByteArrayOutputStream().apply {
@@ -137,5 +145,49 @@ class ArchiveInstallerTest {
         val file = Files.writeString(path.resolve("file"), "keep")
         assertThrows(IOException::class.java) { verifyArchiveDirectory(file) }
         assertEquals("keep", Files.readString(file))
+    }
+
+    @Test fun processDeathAfterFirstReplacementRestoresBothOriginals() {
+        val first = Files.writeString(target.resolve("00000001.png"), "first")
+        val second = Files.writeString(target.resolve("00000002.png"), "second")
+        val db = tmp.root.toPath().resolve("ehviewer.db")
+        val loader = javaClass.classLoader
+        val classpath = if (loader is URLClassLoader) {
+            loader.urLs.joinToString(File.pathSeparator) { File(it.toURI()).path }
+        } else System.getProperty("java.class.path")
+        val output = tmp.newFile()
+        val child = ProcessBuilder(
+            Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+            "-cp", classpath, InterruptedInstall::class.java.name,
+            db.toString(), target.toString(), archive(png, png).toString(),
+        ).redirectErrorStream(true).redirectOutput(output).start()
+        try {
+            assertTrue(child.waitFor(30, TimeUnit.SECONDS))
+            assertEquals(output.readText(), 42, child.exitValue())
+        } finally {
+            if (child.isAlive) child.destroyForcibly().waitFor()
+        }
+        assertArrayEquals(png, Files.readAllBytes(first))
+        assertFalse(Files.exists(second))
+        SqliteRepositories(db).use {
+            assertEquals(InstallPhase.REPLACING, it.pendingInstall()?.phase)
+            recoverArchiveInstall(it)
+            assertNull(it.pendingInstall())
+        }
+        assertEquals("first", Files.readString(first))
+        assertEquals("second", Files.readString(second))
+    }
+}
+
+// Separate JVM only. halt skips finally blocks and shutdown hooks.
+private object InterruptedInstall {
+    @JvmStatic fun main(args: Array<String>) {
+        val target = Path.of(args[1])
+        val first = target.resolve("00000001.png")
+        SqliteRepositories(Path.of(args[0])).use { repos ->
+            installArchive(Path.of(args[2]), target, 2, repos, 42, {
+                if (Files.exists(first) && Files.size(first) > 5L) Runtime.getRuntime().halt(42)
+            }) { error("Expected interruption") }
+        }
     }
 }

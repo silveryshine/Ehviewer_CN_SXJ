@@ -1508,9 +1508,17 @@ class MainViewModel {
 
     private suspend fun runArchiveTask(task: ArchiveTask) {
         val target = withContext(Dispatchers.IO) {
+            check(DesktopBootstrap.get().repositories.pendingInstall() == null) {
+                "有未完成的归档恢复，请从托盘退出并重启后再试"
+            }
             archiveTarget(task).also { verifyArchiveDirectory(it) }
         }
-        downloadArchiveTaskFile(task, target)
+        val zip = java.nio.file.Paths.get(task.tempPath)
+        if (!task.archiveReady || !Files.isRegularFile(zip) || Files.size(zip) != task.downloadedBytes) {
+            task.archiveReady = false
+            downloadArchiveTaskFile(task, target)
+            task.archiveReady = true
+        }
 
         task.status = ArchiveTaskStatus.EXTRACTING
         task.message = "解压归档…"
@@ -1522,13 +1530,11 @@ class MainViewModel {
             val platform = DesktopBootstrap.get()
             check(archiveTarget(task) == target) { "下载目录已更改，请重新下载归档" }
             val count = installArchive(
-                java.nio.file.Paths.get(task.tempPath), target, task.pages,
+                zip, target, task.pages, platform.repositories, task.id,
                 checkActive = { ensureActive() },
             ) { pages ->
-                platform.repositories.inTransaction {
-                    saveArchiverDownload(detail, pages, task.origin)
-                    upsertLibraryFromArchiveTask(task, pages, detail)
-                }
+                saveArchiverDownload(detail, pages, task.origin)
+                upsertLibraryFromArchiveTask(task, pages, detail)
             }
             task.pages = count
             task.status = ArchiveTaskStatus.DONE

@@ -37,6 +37,7 @@ internal fun switchDesktopDataDirectory(
     }
 
     val currentDir = current.configDirectory.toAbsolutePath().normalize()
+    check(current.repositories.pendingInstall() == null) { "请等待归档替换或恢复完成后再切换数据目录" }
     val targetDb = target.resolve("ehviewer.db")
     if (Files.exists(targetDb)) {
         validateDesktopDatabase(targetDb)

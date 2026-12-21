@@ -33,6 +33,7 @@ data class ArchiveTask(
     var formUrl: String = "",
     var origin: Boolean = false,
     var tempPath: String = "",
+    var archiveReady: Boolean = false,
     var downloadedBytes: Long = 0L,
     var totalBytes: Long = -1L,
     var status: ArchiveTaskStatus = ArchiveTaskStatus.PAUSED,
@@ -70,6 +71,7 @@ object ArchiveTaskCodec {
             formUrl = json.getString("formUrl") ?: "",
             origin = json.getBooleanValue("origin"),
             tempPath = json.getString("tempPath") ?: "",
+            archiveReady = json.getBooleanValue("archiveReady"),
             downloadedBytes = json.getLongValue("downloadedBytes"),
             totalBytes = json.getLongValue("totalBytes"),
             status = runCatching {
