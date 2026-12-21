@@ -38,6 +38,10 @@ class DesktopDataDirectoryMigrationTest {
             assertTrue(Files.exists(newRoot.resolve("ehviewer.db")))
             assertTrue(Files.exists(newRoot.resolve("cookies.db")))
             assertEquals(newRoot.toAbsolutePath().normalize(), readConfiguredDesktopDataDirectory())
+            assertEquals(
+                oldRoot.resolve("download").toAbsolutePath().normalize(),
+                readTargetDownloadDirectory(newRoot),
+            )
 
             val migrated = SqliteRepositories(newRoot.resolve("ehviewer.db"))
             try {
@@ -70,6 +74,10 @@ class DesktopDataDirectoryMigrationTest {
             installRoot.resolve("app/resources").toString(),
         )
         Files.createDirectories(existingRoot)
+        Files.writeString(
+            existingRoot.resolve("settings.properties"),
+            "download_location=" + Path.of("D:/OldTargetDownload").toAbsolutePath().normalize() + "\n",
+        )
         SqliteRepositories(existingRoot.resolve("ehviewer.db")).use { existing ->
             existing.downloads().upsert(
                 DownloadInfo(7L).apply {
@@ -92,6 +100,39 @@ class DesktopDataDirectoryMigrationTest {
                 existingRoot.toAbsolutePath().normalize(),
                 readConfiguredDesktopDataDirectory(),
             )
+            assertEquals(
+                "existing target download_location must be replaced by the current download directory",
+                oldRoot.resolve("download").toAbsolutePath().normalize(),
+                readTargetDownloadDirectory(existingRoot),
+            )
+        } finally {
+            platform.close()
+            restoreProperty(oldProperty)
+            deleteTree(sandbox)
+        }
+    }
+
+    @Test
+    fun explicitNewDownloadDirectoryIsSavedToTargetSettings() {
+        val sandbox = Files.createTempDirectory("ehviewer-data-new-download-")
+        val oldProperty = System.getProperty("compose.application.resources.dir")
+        val installRoot = sandbox.resolve("install")
+        val oldRoot = sandbox.resolve("old-data")
+        val newRoot = sandbox.resolve("new-data")
+        val newDownload = sandbox.resolve("new-download")
+        System.setProperty(
+            "compose.application.resources.dir",
+            installRoot.resolve("app/resources").toString(),
+        )
+        val platform = DesktopPlatform(oldRoot, oldRoot.resolve("download"))
+        try {
+            switchDesktopDataDirectory(platform, newRoot, newDownload)
+
+            assertEquals(
+                newDownload.toAbsolutePath().normalize(),
+                readTargetDownloadDirectory(newRoot),
+            )
+            assertEquals(newRoot.toAbsolutePath().normalize(), readConfiguredDesktopDataDirectory())
         } finally {
             platform.close()
             restoreProperty(oldProperty)

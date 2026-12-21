@@ -86,9 +86,9 @@ fun DownloadsPane(viewModel: MainViewModel) {
     val active = filtered.filter { it.state != DownloadInfo.STATE_FINISH }
     val recentFinished = filtered.filter {
         it.state == DownloadInfo.STATE_FINISH &&
-            it.downloaded > 0 &&
-            it.time >= System.currentTimeMillis() - 24L * 60 * 60 * 1000
-    }.take(50)
+            it.finishTime > 0 &&
+            it.finishTime >= System.currentTimeMillis() - 24L * 60 * 60 * 1000
+    }.sortedByDescending { it.finishTime }.take(50)
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -302,7 +302,7 @@ private fun DownloadRow(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    "${stateText(info.state)} · ${info.label ?: "default"} · ${info.downloaded}/${info.total} 页",
+                    "${stateText(info.state)} · ${info.label ?: "默认"} · ${info.downloaded}/${info.total} 页",
                     style = MaterialTheme.typography.labelMedium,
                 )
                 Text(
@@ -324,7 +324,9 @@ private fun DownloadRow(
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
-                if (info.time > 0) {
+                if (info.state == DownloadInfo.STATE_FINISH && info.finishTime > 0) {
+                    Text("完成于 ${formatTime(info.finishTime)}", style = MaterialTheme.typography.labelSmall)
+                } else if (info.time > 0) {
                     Text(formatTime(info.time), style = MaterialTheme.typography.labelSmall)
                 }
                 if (info.state == DownloadInfo.STATE_WAIT && queuePosition != null) {

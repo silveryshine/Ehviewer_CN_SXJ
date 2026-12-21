@@ -98,11 +98,27 @@ private fun DesktopTray(onShow: () -> Unit, onExit: () -> Unit) {
 }
 
 fun main(args: Array<String>) {
-    if (!DesktopSingleInstance.acquire()) {
-        showAlreadyRunningMessage()
-        return
+    val instance = DesktopSingleInstance.acquire()
+    when (instance.status) {
+        SingleInstanceStatus.ACQUIRED -> Unit
+        SingleInstanceStatus.ALREADY_RUNNING -> {
+            showAlreadyRunningMessage()
+            return
+        }
+        SingleInstanceStatus.LOCK_UNAVAILABLE -> {
+            if (!confirmContinueWithoutSingleInstance(instance)) {
+                return
+            }
+        }
     }
     DesktopBootstrap.init(args)
+    if (instance.status == SingleInstanceStatus.LOCK_UNAVAILABLE) {
+        org.slf4j.LoggerFactory.getLogger("EhViewer.Bootstrap").warn(
+            "Continuing without single-instance lock: path={} reason={}",
+            instance.lockPath,
+            instance.reason,
+        )
+    }
     application {
         var visible by remember { mutableStateOf(true) }
         val windowState = rememberWindowState(size = DpSize(1200.dp, 820.dp))

@@ -67,6 +67,7 @@ public class DownloadEngineTest {
         assertEquals(DownloadInfo.STATE_FINISH, state.state);
         assertEquals(2, state.pages);
         assertEquals(2, state.downloaded);
+        assertTrue("finishTime should be set on completion", state.finishTime > 0);
     }
 
     @Test
@@ -95,6 +96,31 @@ public class DownloadEngineTest {
 
         assertEquals(DownloadInfo.STATE_FAILED, state.state);
         assertEquals(0, state.downloaded);
+        assertEquals(0, state.finishTime);
+    }
+
+    @Test
+    public void nullLabelRemainsDefaultLabel() throws Exception {
+        GalleryInfo info = gallery(88L, "default label");
+        info.pages = 1;
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        FakeFetcher fetcher = new FakeFetcher();
+        DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1);
+        try {
+            DownloadInfo queued = engine.enqueue(info, null);
+            assertEquals(null, queued.label);
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (System.currentTimeMillis() < deadline &&
+                    downloads.get(88L).state != DownloadInfo.STATE_FINISH) {
+                Thread.sleep(50);
+            }
+            assertEquals(DownloadInfo.STATE_FINISH, downloads.get(88L).state);
+            assertEquals(null, downloads.get(88L).label);
+            assertTrue(downloads.get(88L).finishTime > 0);
+        } finally {
+            engine.close();
+        }
     }
 
     @Test
@@ -118,6 +144,7 @@ public class DownloadEngineTest {
             Thread.sleep(50);
         }
         assertEquals(DownloadInfo.STATE_FAILED, downloads.get(86L).state);
+        assertEquals(0, downloads.get(86L).finishTime);
 
         fetcher.failImages = false;
         engine.resume(86L);
@@ -131,6 +158,7 @@ public class DownloadEngineTest {
         assertEquals(DownloadInfo.STATE_FINISH, state.state);
         assertEquals(2, state.downloaded);
         assertEquals(2, state.finished);
+        assertTrue(state.finishTime > 0);
     }
 
     @Test

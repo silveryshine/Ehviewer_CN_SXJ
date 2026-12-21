@@ -25,6 +25,8 @@ public class DownloadInfo extends GalleryInfo {
     public int imageMode = IMAGE_MODE_UNKNOWN;
     public int legacy;
     public long time;
+    /** 最近一次完成下载的时间；0 表示未知（旧版本记录/未完成）。 */
+    public long finishTime;
     public String label;
     public String archiveUri;
     public long speed;

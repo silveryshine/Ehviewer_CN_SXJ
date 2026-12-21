@@ -207,9 +207,15 @@ data class LibraryUiState(
     val tags: Map<Long, List<String>> = emptyMap(),
     val missingLocalIds: Set<Long> = emptySet(),
     val tagProgress: TagCompletionProgress? = null,
+    val fileScanProgress: FileScanProgress? = null,
 )
 
 data class TagCompletionProgress(
+    val done: Int,
+    val total: Int,
+)
+
+data class FileScanProgress(
     val done: Int,
     val total: Int,
 )
@@ -218,12 +224,20 @@ private data class LibraryLoadResult(
     val items: List<LibraryItem>,
     val tags: Map<Long, List<String>>,
     val labels: List<String>,
-    val missingLocalIds: Set<Long>,
+)
+
+private data class LibraryLocalScan(
+    val fingerprint: String,
+    val knownPages: Int,
+    val presentPages: Set<Int>,
+    val missingPages: Set<Int>,
+    val needsCompletion: Boolean,
+    val resolvedImageMode: Int?,
 )
 
 private data class LibraryCompletionOutcome(
     val queued: Int,
-    val withLocalImages: Int,
+    val upToDate: Int,
     val active: Int,
     val archived: Int,
     val originImage: Boolean,
@@ -398,8 +412,11 @@ class MainViewModel {
     )
 
     private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val libraryScanCache = java.util.concurrent.ConcurrentHashMap<Long, LibraryLocalScan>()
     private var resolutionScanJob: Job? = null
-    private var libraryProbeJob: Job? = null
+    private var libraryScanJob: Job? = null
+    @Volatile
+    private var libraryScanGeneration = 0L
     private var activeDownloadIds: Set<Long> = emptySet()
 
     private var currentDetailGid: Long? = null
@@ -2362,31 +2379,38 @@ class MainViewModel {
                     val list = repos.library().getAll()
                     val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
                     val labels = repos.downloads().getLabels().mapNotNull { it.label }
-                    val missingLocalIds = list.asSequence()
-                        .filter {
-                            it.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
-                                !hasLocalLibraryImages(it)
-                        }
-                        .map { it.gid }
-                        .toSet()
-                    LibraryLoadResult(list, tags, labels, missingLocalIds)
+                    LibraryLoadResult(list, tags, labels)
                 }
+                val targets = loaded.items.count { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
+                val cachedMissing = loaded.items.asSequence()
+                    .filter {
+                        it.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
+                            libraryScanCache[it.gid]?.needsCompletion == true
+                    }
+                    .map { it.gid }
+                    .toSet()
+                val generation = ++libraryScanGeneration
                 withContext(Dispatchers.Swing) {
                     libraryState = libraryState.copy(
                         loading = false,
                         items = loaded.items,
                         tags = loaded.tags,
                         error = null,
-                        missingLocalIds = loaded.missingLocalIds,
+                        missingLocalIds = cachedMissing,
+                        fileScanProgress = if (targets > 0) {
+                            FileScanProgress(0, targets)
+                        } else {
+                            null
+                        },
                     )
                     downloadLabels = loaded.labels
                 }
                 logger.info("library loaded: {} items", loaded.items.size)
-                // 探测图片模式只需逐条读取本地首页头信息，放在后台并批量提交，
-                // 不再阻塞列表显示，也不为每一行单独 fsync。
-                libraryProbeJob?.cancel()
-                libraryProbeJob = scope.launch(Dispatchers.IO) {
-                    probeUnknownLibraryModes(repos, loaded.items)
+                libraryScanJob?.cancel()
+                if (targets > 0) {
+                    libraryScanJob = scope.launch(Dispatchers.IO) {
+                        scanLibraryLocalState(repos, loaded.items, generation)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2396,56 +2420,162 @@ class MainViewModel {
                     libraryState = libraryState.copy(
                         loading = false,
                         error = "加载本地库失败：${e.message ?: e.javaClass.simpleName}",
+                        fileScanProgress = null,
                     )
                 }
             }
         }
     }
 
-    private suspend fun probeUnknownLibraryModes(
+    /**
+     * 后台单次遍历下载目录：统计本地页号、缺页，并刷新图片模式缓存。
+     * 每处理一批条目通过 Swing 增量发布，避免阻塞本地库首屏。
+     */
+    private suspend fun scanLibraryLocalState(
         repos: SqliteRepositories,
         items: List<LibraryItem>,
+        generation: Long,
     ) {
+        val targets = items.filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
+        val downloadInfos = runCatching {
+            repos.downloads().getAll().associateBy { it.gid }
+        }.getOrDefault(emptyMap())
+        val missing = HashSet<Long>()
         val pendingWrites = ArrayList<LibraryItem>()
-        fun flush() {
+        var lastPublish = 0L
+
+        fun flushPending() {
             if (pendingWrites.isEmpty()) return
             val batch = ArrayList(pendingWrites)
             pendingWrites.clear()
-            repos.inTransaction {
-                for (item in batch) {
-                    repos.library().upsert(item)
+            runCatching {
+                repos.inTransaction {
+                    for (item in batch) {
+                        repos.library().upsert(item)
+                    }
+                }
+            }.onFailure { logger.warn("library image-mode persist failed", it) }
+        }
+
+        try {
+            for ((index, item) in targets.withIndex()) {
+                coroutineContext.ensureActive()
+                if (generation != libraryScanGeneration) return
+                val scan = runCatching {
+                    scanLocalLibraryItem(item, downloadInfos[item.gid])
+                }.getOrNull()
+                if (scan != null) {
+                    if (scan.needsCompletion) missing.add(item.gid) else missing.remove(item.gid)
+                    scan.resolvedImageMode?.let { mode ->
+                        if (item.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN) {
+                            item.imageMode = mode
+                            pendingWrites.add(item)
+                        }
+                    }
+                    if (pendingWrites.size >= 64) flushPending()
+                }
+                val done = index + 1
+                val now = System.currentTimeMillis()
+                if (done == targets.size || now - lastPublish >= 100L) {
+                    lastPublish = now
+                    val snapshot = missing.toSet()
+                    val progress = if (done == targets.size) null else FileScanProgress(done, targets.size)
+                    withContext(Dispatchers.Swing) {
+                        if (generation == libraryScanGeneration) {
+                            libraryState = libraryState.copy(
+                                missingLocalIds = snapshot,
+                                fileScanProgress = progress,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        try {
-            for (item in items) {
-                coroutineContext.ensureActive()
-                if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD ||
-                    item.imageMode != DownloadInfo.IMAGE_MODE_UNKNOWN
-                ) {
-                    continue
-                }
-                val resolution = runCatching { probeResolution(item) }.getOrNull() ?: continue
-                val width = resolution.substringBefore('×').toIntOrNull() ?: continue
-                item.imageMode = if (width > 1280) {
-                    DownloadInfo.IMAGE_MODE_ORIGIN
-                } else {
-                    DownloadInfo.IMAGE_MODE_NORMAL
-                }
-                pendingWrites.add(item)
-                if (pendingWrites.size >= 64) {
-                    flush()
+            flushPending()
+            logger.info(
+                "library local scan finished: targets={}, missingOrUnknown={}",
+                targets.size,
+                missing.size,
+            )
+            withContext(Dispatchers.Swing) {
+                if (generation == libraryScanGeneration) {
+                    libraryState = libraryState.copy(
+                        missingLocalIds = missing.toSet(),
+                        fileScanProgress = null,
+                    )
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.warn("library image-mode probe failed", e)
+            logger.warn("library local scan failed", e)
+            withContext(Dispatchers.Swing) {
+                if (generation == libraryScanGeneration) {
+                    libraryState = libraryState.copy(
+                        missingLocalIds = missing.toSet(),
+                        fileScanProgress = null,
+                    )
+                }
+            }
         } finally {
-            runCatching { flush() }.onFailure {
-                logger.warn("library image-mode persist failed", it)
+            flushPending()
+        }
+    }
+
+    private fun scanLocalLibraryItem(item: LibraryItem, downloadInfo: DownloadInfo?): LibraryLocalScan {
+        val platform = DesktopBootstrap.get()
+        val storage = platform.storage()
+        val knownPages = maxOf(item.pages, downloadInfo?.pages ?: 0).coerceAtLeast(0)
+        val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
+            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
+        val presentPages = HashSet<Int>()
+        val fingerprint = StringBuilder()
+        if (dir == null || !dir.exists() || !dir.isDirectory()) {
+            fingerprint.append("missing|").append(item.sourcePath.orEmpty()).append('|').append(knownPages)
+        } else {
+            val children = (dir.children() ?: emptyArray())
+                .filter { !it.isDirectory() }
+                .sortedBy { it.name() }
+            fingerprint.append("dir|").append(item.sourcePath.orEmpty()).append('|').append(knownPages).append('|')
+            for (child in children) {
+                val name = child.name()
+                val size = runCatching { child.size() }.getOrDefault(-1L)
+                fingerprint.append(name).append(':').append(size).append(';')
+            }
+            presentPages.addAll(LibraryLocalFiles.pageNumbers(children.map { it.name() }))
+        }
+        val fp = fingerprint.toString()
+        val cached = libraryScanCache[item.gid]
+        val missingPages = LibraryLocalFiles.missingPages(knownPages, presentPages)
+        val needsCompletion = LibraryLocalFiles.needsCompletion(
+            item.sourceType,
+            knownPages,
+            missingPages,
+        )
+        var mode: Int? = when (item.imageMode) {
+            DownloadInfo.IMAGE_MODE_ORIGIN -> DownloadInfo.IMAGE_MODE_ORIGIN
+            DownloadInfo.IMAGE_MODE_NORMAL -> DownloadInfo.IMAGE_MODE_NORMAL
+            else -> null
+        }
+        if (mode == null && cached?.fingerprint == fp) {
+            mode = cached.resolvedImageMode
+        }
+        if (mode == null && item.sourceType == LibraryItem.SOURCE_DOWNLOAD && presentPages.isNotEmpty()) {
+            val resolution = runCatching { probeResolution(item) }.getOrNull()
+            val width = resolution?.substringBefore('×')?.toIntOrNull()
+            mode = when {
+                width == null -> null
+                width > 1280 -> DownloadInfo.IMAGE_MODE_ORIGIN
+                else -> DownloadInfo.IMAGE_MODE_NORMAL
             }
         }
+        return LibraryLocalScan(
+            fingerprint = fp,
+            knownPages = knownPages,
+            presentPages = presentPages,
+            missingPages = missingPages,
+            needsCompletion = needsCompletion,
+            resolvedImageMode = mode,
+        ).also { libraryScanCache[item.gid] = it }
     }
 
     fun refreshLibraryTags() {
@@ -2715,9 +2845,8 @@ class MainViewModel {
     }
 
     /**
-     * Only items with no local images use this path. It queues the gallery with
-     * the download resolution selected in Settings; the two-argument enqueue
-     * is what applies that default (1280px or original).
+     * 补全下载：按页检查本地文件，只对缺页或页数未知的条目入队。
+     * 已有页面由 SpiderQueen 跳过，不会删除或覆盖；新页面使用设置中的默认分辨率。
      */
     fun completeLibraryItem(item: LibraryItem) {
         completeLibraryDownloads(listOf(item))
@@ -2726,13 +2855,15 @@ class MainViewModel {
     fun completeLibraryDownloads(items: List<LibraryItem>) {
         if (items.isEmpty()) return
         scope.launch {
-            libraryState = libraryState.copy(message = "正在检查本地图片…")
+            withContext(Dispatchers.Swing) {
+                libraryState = libraryState.copy(message = "正在检查本地缺页…")
+            }
             val outcome = withContext(Dispatchers.IO) {
                 val platform = DesktopBootstrap.get()
                 val engine = engine()
                 val downloadStates = engine.getAll().associateBy { it.gid }
                 var queued = 0
-                var withLocalImages = 0
+                var upToDate = 0
                 var active = 0
                 var archived = 0
                 for (item in items) {
@@ -2740,8 +2871,9 @@ class MainViewModel {
                         archived++
                         continue
                     }
-                    if (hasLocalLibraryImages(item)) {
-                        withLocalImages++
+                    val scan = scanLocalLibraryItem(item, downloadStates[item.gid])
+                    if (!scan.needsCompletion) {
+                        upToDate++
                         continue
                     }
                     val state = downloadStates[item.gid]?.state
@@ -2753,9 +2885,13 @@ class MainViewModel {
                         continue
                     }
                     val origin = CoreSettings.getDownloadOriginImage()
+                    if (item.pages <= 0 && scan.knownPages > 0) {
+                        item.pages = scan.knownPages
+                        item.total = maxOf(item.total, scan.knownPages)
+                    }
                     // Two-argument enqueue intentionally uses the configured
                     // default resolution instead of the item's old mode.
-                    engine.enqueue(item, item.label ?: "default")
+                    engine.enqueue(item, item.label)
                     item.imageMode = if (origin) {
                         DownloadInfo.IMAGE_MODE_ORIGIN
                     } else {
@@ -2766,23 +2902,23 @@ class MainViewModel {
                 }
                 LibraryCompletionOutcome(
                     queued = queued,
-                    withLocalImages = withLocalImages,
+                    upToDate = upToDate,
                     active = active,
                     archived = archived,
                     originImage = CoreSettings.getDownloadOriginImage(),
                 )
             }
             val resolution = if (outcome.originImage) "原图" else "1280px"
-            libraryState = libraryState.copy(
-                message = buildString {
-                    append("补全下载（默认 $resolution）：已加入 ${outcome.queued} 项")
-                    if (outcome.withLocalImages > 0) {
-                        append("，已有本地图片 ${outcome.withLocalImages} 项（请用原来的反向重下）")
-                    }
-                    if (outcome.active > 0) append("，已在下载队列 ${outcome.active} 项")
-                    if (outcome.archived > 0) append("，跳过归档 ${outcome.archived} 项")
-                },
-            )
+            withContext(Dispatchers.Swing) {
+                libraryState = libraryState.copy(
+                    message = buildString {
+                        append("补全下载（默认 $resolution）：已加入 ${outcome.queued} 项")
+                        if (outcome.upToDate > 0) append("，本地页面完整 ${outcome.upToDate} 项")
+                        if (outcome.active > 0) append("，已在下载队列 ${outcome.active} 项")
+                        if (outcome.archived > 0) append("，跳过归档 ${outcome.archived} 项")
+                    },
+                )
+            }
             refreshDownloads()
         }
     }
@@ -2812,7 +2948,7 @@ class MainViewModel {
                         }
                     }
                     engine.delete(item.gid)
-                    engine.enqueue(item, item.label ?: "default", targetOrigin)
+                    engine.enqueue(item, item.label, targetOrigin)
                     item.lastPage = 0
                     item.imageMode = if (targetOrigin) {
                         DownloadInfo.IMAGE_MODE_ORIGIN

@@ -163,6 +163,20 @@ fun LibraryPane(viewModel: MainViewModel) {
                 }
             }
         }
+        state.fileScanProgress?.let { progress ->
+            if (progress.total > 0) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        "正在检查本地文件：${progress.done} / ${progress.total}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress.done.toFloat() / progress.total },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    )
+                }
+            }
+        }
         if (selectionMode) {
             val chosen = state.items.filter { it.gid in selected }
             Row(

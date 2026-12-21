@@ -106,6 +106,7 @@ public final class DownloadEngine implements AutoCloseable {
                 : DownloadInfo.IMAGE_MODE_NORMAL;
         download.state = DownloadInfo.STATE_WAIT;
         download.time = System.currentTimeMillis();
+        download.finishTime = 0;
         download.finished = 0;
         download.downloaded = 0;
         download.remaining = download.total;
@@ -156,6 +157,7 @@ public final class DownloadEngine implements AutoCloseable {
         int order = 0;
         for (DownloadInfo info : pending) {
             info.state = DownloadInfo.STATE_WAIT;
+            info.finishTime = 0;
             info.queueOrder = order++;
             mRepositories.downloads().upsert(info);
             mTasks.put(info.gid, new Task(info, isOriginTask(info)));
@@ -250,6 +252,7 @@ public final class DownloadEngine implements AutoCloseable {
         task.stop = false;
         task.paused = false;
         task.info.state = DownloadInfo.STATE_WAIT;
+        task.info.finishTime = 0;
         mRepositories.downloads().upsert(task.info);
         mQueue.offer(gid);
         notifyChanged();
@@ -295,6 +298,7 @@ public final class DownloadEngine implements AutoCloseable {
         task.info.state = DownloadInfo.STATE_DOWNLOAD;
         task.info.finished = 0;
         task.info.downloaded = 0;
+        task.info.finishTime = 0;
         task.info.total = Math.max(task.info.total, task.info.pages);
         persist(task);
         notifyChanged();
@@ -366,12 +370,20 @@ public final class DownloadEngine implements AutoCloseable {
                 task.info.state = DownloadInfo.STATE_WAIT;
             } else {
                 task.info.state = DownloadInfo.STATE_FINISH;
+                task.info.finishTime = System.currentTimeMillis();
                 task.info.remaining = 0;
                 task.info.speed = 0;
             }
         } catch (Throwable e) {
             Logs.e(TAG, "Download failed: " + task.info.gid, e);
-            task.info.state = task.stop ? DownloadInfo.STATE_WAIT : DownloadInfo.STATE_FAILED;
+            task.info.finishTime = 0;
+            if (task.paused) {
+                task.info.state = DownloadInfo.STATE_PAUSED;
+            } else if (task.stop) {
+                task.info.state = DownloadInfo.STATE_WAIT;
+            } else {
+                task.info.state = DownloadInfo.STATE_FAILED;
+            }
         } finally {
             task.queen.close();
             task.queen = null;

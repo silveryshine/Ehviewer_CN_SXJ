@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -18,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +42,7 @@ import com.hippo.ehviewer.desktop.UpdateChecker
 import com.hippo.ehviewer.desktop.UpdateInfo
 import com.hippo.ehviewer.desktop.ReadPageCache
 import com.hippo.ehviewer.desktop.switchDesktopDataDirectory
+import com.hippo.ehviewer.desktop.readTargetDownloadDirectory
 import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
 import kotlinx.coroutines.Dispatchers
@@ -50,8 +53,15 @@ import java.awt.Desktop
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.io.File
+import java.nio.file.Path
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+
+private data class DataDirPrompt(
+    val target: Path,
+    val currentDownload: Path,
+    val targetDownload: Path?,
+)
 
 @Composable
 fun SettingsPane(viewModel: MainViewModel) {
@@ -75,6 +85,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
     var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
     var dataDirMessage by remember { mutableStateOf<String?>(null) }
+    var dataDirPrompt by remember { mutableStateOf<DataDirPrompt?>(null) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
     var speedLimitKbps by remember {
         mutableStateOf((CoreSettings.getDownloadSpeedLimit() / 1024L).toInt())
@@ -92,6 +103,34 @@ fun SettingsPane(viewModel: MainViewModel) {
         }
         filters = loaded.first
         blacklist = loaded.second
+    }
+
+    fun applyDataDirectorySwitch(target: Path, downloadDirectory: Path) {
+        scope.launch {
+            dataDirMessage = "正在设置应用数据目录…"
+            val result = withContext(Dispatchers.IO) {
+                runCatching { switchDesktopDataDirectory(platform, target, downloadDirectory) }
+            }
+            result.onSuccess {
+                LoggerFactory.getLogger("EhViewer.UI").info(
+                    "data directory switch saved: target={} download={} current={}",
+                    target,
+                    downloadDirectory,
+                    platform.configDirectory,
+                )
+            }.onFailure {
+                LoggerFactory.getLogger("EhViewer.UI").error(
+                    "data directory switch failed: target={} download={}",
+                    target,
+                    downloadDirectory,
+                    it,
+                )
+            }
+            dataDirMessage = result.fold(
+                onSuccess = { "$it\n新数据目录：$target\n下载目录：$downloadDirectory" },
+                onFailure = { "设置应用数据目录失败：${it.message ?: it.javaClass.simpleName}" },
+            )
+        }
     }
 
     Column(
@@ -455,29 +494,13 @@ fun SettingsPane(viewModel: MainViewModel) {
             Button(onClick = {
                 val selected = chooseDirectory("选择应用数据目录")?.toPath()
                     ?.toAbsolutePath()?.normalize() ?: return@Button
-                scope.launch {
-                    dataDirMessage = "正在设置应用数据目录…"
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { switchDesktopDataDirectory(platform, selected) }
-                    }
-                    result.onSuccess {
-                        LoggerFactory.getLogger("EhViewer.UI").info(
-                            "data directory switch saved: target={} current={}",
-                            selected,
-                            platform.configDirectory,
-                        )
-                    }.onFailure {
-                        LoggerFactory.getLogger("EhViewer.UI").error(
-                            "data directory switch failed: target={}",
-                            selected,
-                            it,
-                        )
-                    }
-                    dataDirMessage = result.fold(
-                        onSuccess = { "$it\n新目录：$selected" },
-                        onFailure = { "设置应用数据目录失败：${it.message ?: it.javaClass.simpleName}" },
-                    )
-                }
+                val currentDownload = platform.currentDownloadDirectory()
+                    .toAbsolutePath().normalize()
+                dataDirPrompt = DataDirPrompt(
+                    target = selected,
+                    currentDownload = currentDownload,
+                    targetDownload = readTargetDownloadDirectory(selected),
+                )
             }) { Text("更改应用数据目录") }
             dataDirMessage?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall)
@@ -607,6 +630,55 @@ fun SettingsPane(viewModel: MainViewModel) {
             Spacer(Modifier.height(4.dp))
             Text(it, style = MaterialTheme.typography.bodyMedium)
         }
+    }
+
+    dataDirPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { dataDirPrompt = null },
+            title = { Text("确认下载目录") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("新的应用数据目录：\n${prompt.target}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "当前下载目录：\n${prompt.currentDownload}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    val targetDownload = prompt.targetDownload
+                    if (targetDownload != null && targetDownload != prompt.currentDownload) {
+                        Text(
+                            "目标数据目录原来配置的下载目录：\n$targetDownload\n" +
+                                "默认仍保持当前下载目录。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "切换后默认继续使用当前下载目录，旧下载文件仍可读取。是否更改下载目录？",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        val newDownload = chooseDirectory("选择新的下载目录")?.toPath()
+                            ?.toAbsolutePath()?.normalize() ?: return@TextButton
+                        val target = prompt.target
+                        dataDirPrompt = null
+                        applyDataDirectorySwitch(target, newDownload)
+                    }) { Text("选择新的下载目录…") }
+                    Button(onClick = {
+                        val target = prompt.target
+                        val download = prompt.currentDownload
+                        dataDirPrompt = null
+                        applyDataDirectorySwitch(target, download)
+                    }) { Text("保持当前下载目录") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { dataDirPrompt = null }) { Text("取消") }
+            },
+        )
     }
 }
 
