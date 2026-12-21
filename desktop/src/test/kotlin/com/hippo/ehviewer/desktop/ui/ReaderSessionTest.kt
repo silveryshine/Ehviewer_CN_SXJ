@@ -24,10 +24,10 @@ class ReaderSessionTest {
     private val files = ConcurrentHashMap<Key, ByteArray>()
     private val store = object : ReaderPageStore {
         override fun get(gid: Long, index: Int, originImage: Boolean) = files[Key(gid, index, originImage)]
-        override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
+        override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray, expectedGeneration: Long) {
             files.putIfAbsent(Key(gid, index, originImage), bytes)
         }
-        override fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray) =
+        override fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray, expectedGeneration: Long) =
             files.computeIfPresent(Key(gid, index, originImage)) { _, current ->
                 current.takeUnless { it.contentEquals(failed) }
             }

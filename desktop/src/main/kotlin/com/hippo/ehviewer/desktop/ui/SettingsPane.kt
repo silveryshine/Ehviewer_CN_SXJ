@@ -83,7 +83,10 @@ fun SettingsPane(viewModel: MainViewModel) {
     var blackName by remember { mutableStateOf("") }
     var filterRevision by remember { mutableStateOf(0) }
     var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
-    var readCacheSize by remember { mutableStateOf(ReadPageCache.sizeBytes()) }
+    var readCacheSize by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        readCacheSize = withContext(Dispatchers.IO) { ReadPageCache.sizeBytes() }
+    }
     var dataDirMessage by remember { mutableStateOf<String?>(null) }
     var dataDirPrompt by remember { mutableStateOf<DataDirPrompt?>(null) }
     var downloadOriginImage by remember { mutableStateOf(CoreSettings.getDownloadOriginImage()) }
@@ -232,9 +235,9 @@ fun SettingsPane(viewModel: MainViewModel) {
             )
             Button(onClick = {
                 scope.launch {
-                    ReadPageCache.clear()
-                    readCacheSize = ReadPageCache.sizeBytes()
-                    message = "阅读缓存已清空"
+                    val cleared = withContext(Dispatchers.IO) { ReadPageCache.clear() }
+                    readCacheSize = withContext(Dispatchers.IO) { ReadPageCache.sizeBytes() }
+                    message = if (cleared) "阅读缓存已清空" else "部分阅读缓存未能删除，请检查文件占用和目录权限"
                 }
             }) { Text("清空阅读缓存") }
         }

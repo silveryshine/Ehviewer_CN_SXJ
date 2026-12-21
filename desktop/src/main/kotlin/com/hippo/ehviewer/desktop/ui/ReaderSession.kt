@@ -80,6 +80,7 @@ internal class ReaderSession(
 
     suspend fun <T> decodeOnline(index: Int, decode: (ByteArray) -> T): T {
         val caller = currentCoroutineContext()
+        val generation = store.generation
         fun checkActive() {
             job.ensureActive()
             caller.ensureActive()
@@ -102,7 +103,7 @@ internal class ReaderSession(
                     throw e
                 } catch (e: Exception) {
                     checkActive()
-                    candidate = store.discardFailedPage(gid, index, origin, cached)
+                    candidate = store.discardFailedPage(gid, index, origin, cached, generation)
                 }
             }
         }
@@ -117,7 +118,7 @@ internal class ReaderSession(
             decode(bytes)
         }
         checkActive()
-        store.putIfAbsent(gid, index, origin, bytes)
+        store.putIfAbsent(gid, index, origin, bytes, generation)
         return result
     }
 

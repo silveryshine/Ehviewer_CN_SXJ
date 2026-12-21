@@ -1,36 +1,127 @@
 package com.hippo.ehviewer.desktop
 
-import com.hippo.ehviewer.spider.PageCacheReader
 import com.hippo.ehviewer.desktop.platform.PageImages
+import com.hippo.ehviewer.spider.PageCacheReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import org.slf4j.LoggerFactory
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 internal interface ReaderPageStore : PageCacheReader {
-    fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray)
-
-    /** Delete only the failed bytes, returning a concurrent replacement if present. */
-    fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray): ByteArray?
+    val generation: Long get() = 0L
+    fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray, expectedGeneration: Long = generation)
+    fun discardFailedPage(
+        gid: Long, index: Int, originImage: Boolean, failed: ByteArray, expectedGeneration: Long = generation,
+    ): ByteArray?
 }
 
-/**
- * 在线阅读页缓存：与正式下载目录分离，不创建下载记录。
- * 下载任务通过 PageCacheReader 优先复用同 gid / 页 / 档位的缓存。
- */
-internal object ReadPageCache : ReaderPageStore {
+internal object ReadPageCache : PageDiskCache(
+    directory = { DesktopBootstrap.get().configDirectory.resolve("read_cache") },
+)
 
-    private const val MAX_BYTES = 1L * 1024 * 1024 * 1024
-
-    // Serialize validation and eviction with publication of a replacement for the same page.
+internal open class PageDiskCache(
+    directory: () -> Path,
+    private val limit: Long = 1024L * 1024 * 1024,
+    private val executor: Executor = Dispatchers.IO.asExecutor(),
+    private val clock: () -> Long = System::nanoTime,
+) : ReaderPageStore {
+    private val root by lazy(directory)
+    private val log = LoggerFactory.getLogger("ReadPageCache")
     private val locks = Array(64) { Any() }
-    private fun lockFor(file: Path) = locks[Math.floorMod(file.hashCode(), locks.size)]
+    private val gate = ReentrantReadWriteLock(true)
+    private val total = AtomicLong()
+    private val entries = ConcurrentHashMap<Path, Entry>()
+    private val interval = TimeUnit.MINUTES.toNanos(30)
+    @Volatile private var lastScan: Long? = null
+    @Volatile final override var generation = 0L
+        private set
 
-    private val cacheDir: Path
-        get() = DesktopBootstrap.get().configDirectory.resolve("read_cache")
+    private data class Entry(val size: Long, val modified: FileTime, val key: Any?)
+
+    private fun attributes(file: Path): Entry? = try {
+        val attrs = Files.readAttributes(file, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (attrs.isRegularFile) Entry(attrs.size(), attrs.lastModifiedTime(), attrs.fileKey()) else null
+    } catch (_: NoSuchFileException) {
+        null
+    }
 
     private fun cacheFile(gid: Long, index: Int, origin: Boolean): Path {
         val mode = if (origin) "origin" else "normal"
-        return cacheDir.resolve(gid.toString()).resolve("${index}_$mode.img")
+        return root.resolve(gid.toString()).resolve("${index}_$mode.img")
+    }
+
+    // Always acquire the shared gate before a stripe. Clear and reconciliation take the exclusive gate.
+    private fun <T> locked(file: Path, block: () -> T): T = gate.read {
+        synchronized(locks[Math.floorMod(file.hashCode(), locks.size)], block)
+    }
+
+    private fun record(file: Path, entry: Entry?) {
+        val old = if (entry == null) entries.remove(file) else entries.put(file, entry)
+        total.addAndGet((entry?.size ?: 0L) - (old?.size ?: 0L))
+    }
+
+    private fun delete(file: Path) {
+        Files.deleteIfExists(file)
+        record(file, null)
+    }
+
+    private fun scan(): Map<Path, Entry> {
+        if (Files.notExists(root)) return emptyMap()
+        val snapshot = HashMap<Path, Entry>()
+        Files.walk(root).use { paths ->
+            paths.filter { it.fileName.toString().endsWith(".img") }.forEach { file ->
+                attributes(file)?.let { snapshot[file] = it }
+            }
+        }
+        return snapshot
+    }
+
+    private fun reconcile() {
+        val snapshot = scan()
+        entries.clear()
+        entries.putAll(snapshot)
+        total.set(snapshot.values.sumOf { it.size })
+        lastScan = clock()
+    }
+
+    private fun initialize() {
+        if (lastScan == null) gate.write {
+            if (lastScan == null) {
+                try {
+                    reconcile()
+                } catch (e: Exception) {
+                    log.warn("Cannot index reading cache", e)
+                    lastScan = clock()
+                }
+            }
+        }
+    }
+
+    private fun <T> access(file: Path, fallback: T, action: () -> T): T {
+        initialize()
+        return try {
+            locked(file, action)
+        } catch (e: Exception) {
+            log.debug("Cannot access cached page $file", e)
+            fallback
+        } finally {
+            scheduleMaintenance()
+        }
     }
 
     override fun get(gid: Long, index: Int, originImage: Boolean): ByteArray? =
@@ -39,118 +130,145 @@ internal object ReadPageCache : ReaderPageStore {
     fun getForDownload(gid: Long, index: Int, originImage: Boolean): ByteArray? =
         readValidated(cacheFile(gid, index, originImage), forDownload = true)
 
-    internal fun readValidated(file: Path, forDownload: Boolean): ByteArray? = synchronized(lockFor(file)) {
-        if (!Files.isRegularFile(file)) {
-            return null
+    internal fun readValidated(file: Path, forDownload: Boolean): ByteArray? = access(file, null) {
+        val entry = attributes(file)
+        record(file, entry)
+        if (entry == null) return@access null
+        val bytes = Files.readAllBytes(file)
+        val valid = if (forDownload) PageImages.validDownload(bytes) else PageImages.complete(bytes)
+        if (!valid) {
+            delete(file)
+            return@access null
         }
+        val now = FileTime.fromMillis(System.currentTimeMillis())
         try {
-            val bytes = Files.readAllBytes(file)
-            val valid = if (forDownload) PageImages.validDownload(bytes) else PageImages.complete(bytes)
-            if (!valid) {
-                Files.deleteIfExists(file)
-                return null
-            }
-            Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()))
-            bytes
-        } catch (e: Exception) {
-            null
+            Files.setLastModifiedTime(file, now)
+            record(file, entry.copy(modified = now))
+        } catch (_: IOException) {
+            // A timestamp update is optional for an otherwise readable page.
         }
+        bytes
     }
 
-    override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
-        try {
-            val file = cacheFile(gid, index, originImage)
+    override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray, expectedGeneration: Long) {
+        val file = cacheFile(gid, index, originImage)
+        access(file, Unit) {
+            if (generation != expectedGeneration) return@access
+            val existing = attributes(file)
+            record(file, existing)
+            if (existing != null) {
+                // Rare collision: preserve a valid concurrent winner. A read exception aborts the write.
+                if (PageImages.validDownload(Files.readAllBytes(file))) return@access
+            } else if (!Files.notExists(file, NOFOLLOW_LINKS)) return@access
             Files.createDirectories(file.parent)
             val temp = Files.createTempFile(file.parent, "page-", ".tmp")
             try {
                 Files.write(temp, bytes)
-                synchronized(lockFor(file)) {
-                    // Another request may have filled the miss during the network fetch.
-                    if (Files.exists(file)) return
-                    try {
-                        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE)
-                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                        Files.move(temp, file)
-                    }
+                val entry = checkNotNull(attributes(temp))
+                try {
+                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
                 }
+                record(file, entry)
             } finally {
                 Files.deleteIfExists(temp)
             }
-            evictIfNeeded()
-        } catch (e: Exception) {
-            // cache failure must not break reading
         }
     }
 
-    override fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray): ByteArray? =
-        discardFailedPage(cacheFile(gid, index, originImage), failed)
+    override fun discardFailedPage(
+        gid: Long, index: Int, originImage: Boolean, failed: ByteArray, expectedGeneration: Long,
+    ): ByteArray? = discardFailedPage(cacheFile(gid, index, originImage), failed, expectedGeneration)
 
-    internal fun discardFailedPage(file: Path, failed: ByteArray): ByteArray? = synchronized(lockFor(file)) {
-        // Decoding runs outside the lock. Recheck content, even for equal sizes and timestamps.
-        try {
-            val current = Files.readAllBytes(file)
-            if (current.contentEquals(failed)) {
-                Files.deleteIfExists(file)
-                null
-            } else {
-                current
-            }
-        } catch (_: Exception) {
+    internal fun discardFailedPage(file: Path, failed: ByteArray, expectedGeneration: Long = generation): ByteArray? = access(file, null) {
+        if (generation != expectedGeneration) return@access null
+        val entry = attributes(file)
+        record(file, entry)
+        if (entry == null) return@access null
+        val current = Files.readAllBytes(file)
+        if (current.contentEquals(failed)) {
+            delete(file)
             null
-        }
+        } else current
     }
 
     fun sizeBytes(): Long {
-        return try {
-            if (!Files.isDirectory(cacheDir)) {
-                0L
-            } else {
-                Files.walk(cacheDir).use { stream ->
-                    stream.filter { Files.isRegularFile(it) }
-                        .mapToLong { runCatching { Files.size(it) }.getOrDefault(0L) }
-                        .sum()
+        initialize()
+        scheduleMaintenance()
+        return gate.read { total.get() }
+    }
+
+    fun clear(): Boolean = gate.write {
+        generation++
+        try {
+            reconcile()
+            var cleared = true
+            for (file in entries.keys.toList()) {
+                try {
+                    delete(file)
+                } catch (e: IOException) {
+                    cleared = false
+                    log.warn("Cannot delete cached page $file", e)
                 }
             }
+            cleared
         } catch (e: Exception) {
-            0L
+            log.warn("Cannot clear reading cache", e)
+            false
         }
     }
 
-    fun clear() {
-        try {
-            if (Files.isDirectory(cacheDir)) {
-                Files.walk(cacheDir).use { stream ->
-                    stream.sorted(Comparator.reverseOrder())
-                        .forEach { runCatching { Files.deleteIfExists(it) } }
-                }
+    private val maintenance = Any()
+    private var running = false
+    private var requested = false
+
+    private fun due() = lastScan?.let { clock() - it >= interval } == true
+
+    private fun scheduleMaintenance() {
+        if (!due() && total.get() <= limit) return
+        synchronized(maintenance) {
+            if (running) {
+                requested = true
+                return
             }
-        } catch (e: Exception) {
-            // ignore
+            running = true
+        }
+        executor.execute {
+            do {
+                try {
+                    if (due()) gate.write { if (due()) reconcile() }
+                    if (total.get() > limit) evict()
+                } catch (e: Exception) {
+                    log.warn("Cannot maintain reading cache", e)
+                }
+                val again = synchronized(maintenance) {
+                    running = requested
+                    requested = false
+                    running
+                }
+            } while (again)
         }
     }
 
-    private fun evictIfNeeded() {
-        if (sizeBytes() <= MAX_BYTES) {
-            return
-        }
-        try {
-            val files = Files.walk(cacheDir).use { stream ->
-                stream.filter { Files.isRegularFile(it) }
-                    .sorted(Comparator.comparingLong { runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0L) })
-                    .toList()
-            }
-            var total = files.sumOf { runCatching { Files.size(it) }.getOrDefault(0L) }
-            for (file in files) {
-                if (total <= MAX_BYTES * 9 / 10) {
-                    break
-                }
-                val size = runCatching { Files.size(file) }.getOrDefault(0L)
-                if (runCatching { Files.deleteIfExists(file) }.getOrDefault(false)) {
-                    total -= size
+    private fun evict() {
+        val target = limit * 9 / 10
+        val candidates = gate.read {
+            if (total.get() <= limit) return
+            entries.entries.map { it.key to it.value }
+        }.sortedBy { it.second.modified }
+        for ((file, snapshot) in candidates) {
+            if (total.get() <= target) break
+            locked(file) {
+                // Identity also detects hits in the same filesystem timestamp tick.
+                if (entries[file] !== snapshot) return@locked
+                try {
+                    val actual = attributes(file)
+                    if (actual != snapshot) record(file, actual) else delete(file)
+                } catch (e: IOException) {
+                    log.debug("Cannot evict cached page $file", e)
                 }
             }
-        } catch (e: Exception) {
-            // ignore
         }
     }
 }
