@@ -86,9 +86,11 @@ internal class ReaderSession(
         }
         checkActive()
         diskSlots.withPermit {
-            val cached = store.get(gid, index, origin)
+            var candidate = store.get(gid, index, origin)
             checkActive()
-            if (cached != null) {
+            // Try a concurrent replacement once, then fall back to the network.
+            repeat(2) {
+                val cached = candidate ?: return@withPermit
                 try {
                     val result = decodeSlots.withPermit {
                         checkActive()
@@ -100,7 +102,7 @@ internal class ReaderSession(
                     throw e
                 } catch (e: Exception) {
                     checkActive()
-                    store.remove(gid, index, origin)
+                    candidate = store.discardFailedPage(gid, index, origin, cached)
                 }
             }
         }
@@ -115,7 +117,7 @@ internal class ReaderSession(
             decode(bytes)
         }
         checkActive()
-        store.put(gid, index, origin, bytes)
+        store.putIfAbsent(gid, index, origin, bytes)
         return result
     }
 

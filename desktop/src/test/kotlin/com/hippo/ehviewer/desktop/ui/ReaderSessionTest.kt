@@ -24,12 +24,13 @@ class ReaderSessionTest {
     private val files = ConcurrentHashMap<Key, ByteArray>()
     private val store = object : ReaderPageStore {
         override fun get(gid: Long, index: Int, originImage: Boolean) = files[Key(gid, index, originImage)]
-        override fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
-            files[Key(gid, index, originImage)] = bytes
+        override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
+            files.putIfAbsent(Key(gid, index, originImage), bytes)
         }
-        override fun remove(gid: Long, index: Int, originImage: Boolean) {
-            files.remove(Key(gid, index, originImage))
-        }
+        override fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray) =
+            files.computeIfPresent(Key(gid, index, originImage)) { _, current ->
+                current.takeUnless { it.contentEquals(failed) }
+            }
     }
 
     private fun CoroutineScope.session(id: Long, origin: Boolean, fetch: () -> ByteArray): ReaderSession {
@@ -83,6 +84,45 @@ class ReaderSessionTest {
         }
         assertTrue(result.exceptionOrNull() is CancellationException)
         assertArrayEquals(byteArrayOf(2), files[key])
+    }
+
+    @Test fun activeDecoderUsesConcurrentReplacementWithoutFetching() = runBlocking {
+        val key = Key(11, 4, false)
+        files[key] = byteArrayOf(1)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        session(11, false) { error("must reuse replacement") }.use { reader ->
+            val result = async(Dispatchers.IO) {
+                reader.decodeOnline(4) { bytes ->
+                    if (bytes.single().toInt() == 1) {
+                        started.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                        error("old bytes failed")
+                    }
+                    bytes.single().toInt()
+                }
+            }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                files[key] = byteArrayOf(2)
+            } finally {
+                release.countDown()
+            }
+            assertEquals(2, result.await())
+            assertArrayEquals(byteArrayOf(2), files[key])
+        }
+    }
+
+    @Test fun lateFallbackCannotOverwriteConcurrentSuccess() = runBlocking {
+        val key = Key(11, 4, false)
+        files[key] = byteArrayOf(1)
+        session(11, false) {
+            files[key] = byteArrayOf(2)
+            byteArrayOf(3)
+        }.use { reader ->
+            reader.decodeOnline(4) { check(it.single().toInt() != 1) }
+            assertArrayEquals(byteArrayOf(2), files[key])
+        }
     }
 
     @Test fun failedFetchDoesNotEvictConcurrentSuccess() = runBlocking {

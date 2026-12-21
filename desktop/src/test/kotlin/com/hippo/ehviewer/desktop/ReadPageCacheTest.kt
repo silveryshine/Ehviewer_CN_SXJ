@@ -26,6 +26,25 @@ class ReadPageCacheTest {
         assertNull(ReadPageCache.readValidated(file, forDownload = true))
     }
 
+    @Test fun failedDecodePreservesReplacementWithSameSizeAndTimestamp() {
+        val file = tmp.newFile("4_normal.img").toPath()
+        val damaged = png.clone().apply { fill(0, 16, size - 12) }
+        Files.write(file, damaged)
+        val snapshot = ReadPageCache.readValidated(file, forDownload = false)!!
+        val timestamp = Files.getLastModifiedTime(file)
+        Files.write(file, png)
+        Files.setLastModifiedTime(file, timestamp)
+        assertArrayEquals(png, ReadPageCache.discardFailedPage(file, snapshot))
+        assertArrayEquals(png, Files.readAllBytes(file))
+    }
+
+    @Test fun failedDecodeDeletesIdenticalBytesOnly() {
+        val damaged = png.clone().apply { fill(0, 16, size - 12) }
+        val file = Files.write(tmp.newFile("4_normal.img").toPath(), damaged)
+        assertNull(ReadPageCache.discardFailedPage(file, damaged.clone()))
+        assertFalse(Files.exists(file))
+    }
+
     @Test fun downloadKeepsValidPage() {
         val file = Files.write(tmp.newFile("4_origin.img").toPath(), png)
         assertArrayEquals(png, ReadPageCache.readValidated(file, forDownload = true))

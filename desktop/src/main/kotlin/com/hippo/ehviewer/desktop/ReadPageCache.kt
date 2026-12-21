@@ -7,8 +7,10 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
 internal interface ReaderPageStore : PageCacheReader {
-    fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray)
-    fun remove(gid: Long, index: Int, originImage: Boolean)
+    fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray)
+
+    /** Delete only the failed bytes, returning a concurrent replacement if present. */
+    fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray): ByteArray?
 }
 
 /**
@@ -55,18 +57,24 @@ internal object ReadPageCache : ReaderPageStore {
         }
     }
 
-    override fun put(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
+    override fun putIfAbsent(gid: Long, index: Int, originImage: Boolean, bytes: ByteArray) {
         try {
             val file = cacheFile(gid, index, originImage)
             Files.createDirectories(file.parent)
             val temp = Files.createTempFile(file.parent, "page-", ".tmp")
-            Files.write(temp, bytes)
-            synchronized(lockFor(file)) {
-                try {
-                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                } catch (e: Exception) {
-                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                Files.write(temp, bytes)
+                synchronized(lockFor(file)) {
+                    // Another request may have filled the miss during the network fetch.
+                    if (Files.exists(file)) return
+                    try {
+                        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE)
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        Files.move(temp, file)
+                    }
                 }
+            } finally {
+                Files.deleteIfExists(temp)
             }
             evictIfNeeded()
         } catch (e: Exception) {
@@ -74,8 +82,22 @@ internal object ReadPageCache : ReaderPageStore {
         }
     }
 
-    override fun remove(gid: Long, index: Int, originImage: Boolean) {
-        runCatching { Files.deleteIfExists(cacheFile(gid, index, originImage)) }
+    override fun discardFailedPage(gid: Long, index: Int, originImage: Boolean, failed: ByteArray): ByteArray? =
+        discardFailedPage(cacheFile(gid, index, originImage), failed)
+
+    internal fun discardFailedPage(file: Path, failed: ByteArray): ByteArray? = synchronized(lockFor(file)) {
+        // Decoding runs outside the lock. Recheck content, even for equal sizes and timestamps.
+        try {
+            val current = Files.readAllBytes(file)
+            if (current.contentEquals(failed)) {
+                Files.deleteIfExists(file)
+                null
+            } else {
+                current
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun sizeBytes(): Long {
