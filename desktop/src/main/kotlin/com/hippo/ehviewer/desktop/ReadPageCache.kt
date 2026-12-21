@@ -19,6 +19,10 @@ internal object ReadPageCache : ReaderPageStore {
 
     private const val MAX_BYTES = 1L * 1024 * 1024 * 1024
 
+    // Serialize validation and eviction with publication of a replacement for the same page.
+    private val locks = Array(64) { Any() }
+    private fun lockFor(file: Path) = locks[Math.floorMod(file.hashCode(), locks.size)]
+
     private val cacheDir: Path
         get() = DesktopBootstrap.get().configDirectory.resolve("read_cache")
 
@@ -27,14 +31,20 @@ internal object ReadPageCache : ReaderPageStore {
         return cacheDir.resolve(gid.toString()).resolve("${index}_$mode.img")
     }
 
-    override fun get(gid: Long, index: Int, originImage: Boolean): ByteArray? {
-        val file = cacheFile(gid, index, originImage)
+    override fun get(gid: Long, index: Int, originImage: Boolean): ByteArray? =
+        readValidated(cacheFile(gid, index, originImage), forDownload = false)
+
+    fun getForDownload(gid: Long, index: Int, originImage: Boolean): ByteArray? =
+        readValidated(cacheFile(gid, index, originImage), forDownload = true)
+
+    internal fun readValidated(file: Path, forDownload: Boolean): ByteArray? = synchronized(lockFor(file)) {
         if (!Files.isRegularFile(file)) {
             return null
         }
-        return try {
+        try {
             val bytes = Files.readAllBytes(file)
-            if (!PageImages.complete(bytes)) {
+            val valid = if (forDownload) PageImages.validDownload(bytes) else PageImages.complete(bytes)
+            if (!valid) {
                 Files.deleteIfExists(file)
                 return null
             }
@@ -51,10 +61,12 @@ internal object ReadPageCache : ReaderPageStore {
             Files.createDirectories(file.parent)
             val temp = Files.createTempFile(file.parent, "page-", ".tmp")
             Files.write(temp, bytes)
-            try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (e: Exception) {
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
+            synchronized(lockFor(file)) {
+                try {
+                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (e: Exception) {
+                    Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING)
+                }
             }
             evictIfNeeded()
         } catch (e: Exception) {
