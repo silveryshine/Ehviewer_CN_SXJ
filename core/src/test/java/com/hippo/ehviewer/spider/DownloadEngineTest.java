@@ -32,11 +32,57 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class DownloadEngineTest {
+
+    @Test
+    public void deletedDownloadStaysDeletedAfterWorkerExits() throws Exception {
+        checkDeletedDownload(false);
+    }
+
+    @Test
+    public void deletedWorkerCannotOverwriteReplacementWithSameGid() throws Exception {
+        checkDeletedDownload(true);
+    }
+
+    private void checkDeletedDownload(boolean replace) throws Exception {
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        CountDownLatch nextFinished = new CountDownLatch(1);
+        AtomicReference<DownloadInfo> afterDelete = new AtomicReference<>();
+        try (DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1)) {
+            engine.setListener(() -> {
+                DownloadInfo next = downloads.get(88L);
+                if (next != null && next.state == DownloadInfo.STATE_FINISH && nextFinished.getCount() > 0) {
+                    afterDelete.set(downloads.get(87L));
+                    nextFinished.countDown();
+                }
+            });
+            engine.enqueue(gallery(87L, "old"), "old", false);
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.delete(87L);
+            assertNull(downloads.get(87L));
+            // This task runs after the old worker exits but before any replacement.
+            engine.enqueue(gallery(88L, "next"), null);
+            if (replace) engine.enqueue(gallery(87L, "new"), "new", true);
+            fetcher.release.countDown();
+            assertTrue(nextFinished.await(5, TimeUnit.SECONDS));
+            if (replace) {
+                assertEquals("new", afterDelete.get().label);
+                assertEquals(DownloadInfo.IMAGE_MODE_ORIGIN, afterDelete.get().imageMode);
+            } else {
+                assertNull(afterDelete.get());
+            }
+        } finally {
+            fetcher.release.countDown();
+        }
+    }
 
     @Test
     public void fetchesDetailBeforeDownloadingWhenPageCountIsUnknown() throws Exception {
@@ -228,6 +274,28 @@ public class DownloadEngineTest {
         assertEquals(2, state.finished);
         assertEquals(0, state.remaining);
         assertTrue(fetcher.imageCalls.size() >= 2);
+    }
+
+    @Test
+    public void deleteClearsAllQueueEntriesAndIgnoresLateActions() throws Exception {
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        try (DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1)) {
+            engine.enqueue(gallery(1L, "active"), null);
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(gallery(2L, "waiting"), null);
+            engine.pause(2L);
+            engine.resume(2L);
+            engine.enqueue(gallery(3L, "keep"), null);
+            engine.delete(2L);
+            engine.resume(2L);
+            org.junit.Assert.assertFalse(engine.setLabel(2L, "late"));
+            assertNull(downloads.get(2L));
+            assertEquals(List.of(3L), engine.getQueueOrder());
+        } finally {
+            fetcher.release.countDown();
+        }
     }
 
     @Test

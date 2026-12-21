@@ -417,6 +417,8 @@ class MainViewModel {
     @Volatile
     private var libraryScanGeneration = 0L
     private var activeDownloadIds: Set<Long> = emptySet()
+    private val downloadRefreshId = java.util.concurrent.atomic.AtomicLong()
+    private var appliedDownloadRefresh = 0L // Swing thread only
 
     private var currentDetailGid: Long? = null
 
@@ -2944,6 +2946,7 @@ class MainViewModel {
     }
 
     private fun reloadDownloads(logLoaded: Boolean) {
+        val refreshId = downloadRefreshId.incrementAndGet()
         scope.launch {
             try {
                 val items = withContext(Dispatchers.IO) {
@@ -2956,6 +2959,9 @@ class MainViewModel {
                 if (logLoaded) logger.info("downloads loaded: {} items", items.size)
                 var finishedIds: Set<Long> = emptySet()
                 withContext(Dispatchers.Swing) {
+                    // An earlier query may still contain a task that was just deleted.
+                    if (refreshId < appliedDownloadRefresh) return@withContext
+                    appliedDownloadRefresh = refreshId
                     downloadsState = DownloadsUiState(loading = false, items = items)
                     downloadLabels = labels
                     downloadQueueOrder = queue
@@ -2982,6 +2988,8 @@ class MainViewModel {
             } catch (e: Exception) {
                 logger.error("load downloads failed", e)
                 withContext(Dispatchers.Swing) {
+                    if (refreshId < appliedDownloadRefresh) return@withContext
+                    appliedDownloadRefresh = refreshId
                     downloadsState = downloadsState.copy(
                         loading = false,
                         error = "加载下载列表失败：${e.message ?: e.javaClass.simpleName}",
@@ -3170,12 +3178,9 @@ class MainViewModel {
                     if (repos.downloads().getLabels().any { it.label == clean }) {
                         throw IllegalStateException("标签已存在：$clean")
                     }
-                    val changedGids = ArrayList<Long>()
                     for (info in repos.downloads().getAll()) {
                         if (info.label == oldLabel) {
-                            info.label = clean
-                            repos.downloads().upsert(info)
-                            changedGids.add(info.gid)
+                            engine().setLabel(info.gid, clean)
                         }
                     }
                     for (item in repos.library().getAll()) {
@@ -3186,9 +3191,6 @@ class MainViewModel {
                     }
                     repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
                     repos.downloads().deleteLabel(oldLabel)
-                    for (gid in changedGids) {
-                        engine().setLabel(gid, clean)
-                    }
                 }
             }
             downloadLabelMessage = result.fold(
@@ -3205,12 +3207,9 @@ class MainViewModel {
             withContext(Dispatchers.IO) {
                 val platform = DesktopBootstrap.get()
                 val repos = platform.repositories
-                val changedGids = ArrayList<Long>()
                 for (info in repos.downloads().getAll()) {
                     if (info.label == label) {
-                        info.label = null
-                        repos.downloads().upsert(info)
-                        changedGids.add(info.gid)
+                        engine().setLabel(info.gid, null)
                     }
                 }
                 for (item in repos.library().getAll()) {
@@ -3220,9 +3219,6 @@ class MainViewModel {
                     }
                 }
                 repos.downloads().deleteLabel(label)
-                for (gid in changedGids) {
-                    engine().setLabel(gid, null)
-                }
             }
             downloadLabelMessage = "已删除标签：$label（条目回到默认）"
             refreshDownloads()

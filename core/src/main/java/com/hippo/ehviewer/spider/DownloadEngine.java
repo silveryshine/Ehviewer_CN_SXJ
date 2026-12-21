@@ -90,7 +90,7 @@ public final class DownloadEngine implements AutoCloseable {
         return enqueue(info, label, com.hippo.ehviewer.core.CoreSettings.getDownloadOriginImage());
     }
 
-    public DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage) {
+    public synchronized DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage) {
         Task existing = mTasks.get(info.gid);
         if (existing != null && existing.info.state == DownloadInfo.STATE_DOWNLOAD) {
             return existing.info;
@@ -126,7 +126,7 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     /** 修改已有任务的下载标签；label=null 表示默认标签。 */
-    public boolean setLabel(long gid, String label) {
+    public synchronized boolean setLabel(long gid, String label) {
         Task task = mTasks.get(gid);
         if (task != null) {
             task.info.label = label;
@@ -144,7 +144,7 @@ public final class DownloadEngine implements AutoCloseable {
         return true;
     }
 
-    public void resumePending() {
+    public synchronized void resumePending() {
         List<DownloadInfo> pending = new ArrayList<>();
         for (DownloadInfo info : mRepositories.downloads().getAll()) {
             if (info.state == DownloadInfo.STATE_WAIT || info.state == DownloadInfo.STATE_DOWNLOAD) {
@@ -167,20 +167,20 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public List<Long> getQueueOrder() {
-        synchronized (mQueue) {
+        synchronized (this) {
             return new ArrayList<>(mQueue);
         }
     }
 
     public boolean moveUp(long gid) {
-        synchronized (mQueue) {
+        synchronized (this) {
             int index = new ArrayList<>(mQueue).indexOf(gid);
             return index > 0 && moveToIndex(gid, index - 1);
         }
     }
 
     public boolean moveDown(long gid) {
-        synchronized (mQueue) {
+        synchronized (this) {
             List<Long> list = new ArrayList<>(mQueue);
             int index = list.indexOf(gid);
             return index >= 0 && index < list.size() - 1 && moveToIndex(gid, index + 1);
@@ -192,13 +192,13 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public boolean moveToBottom(long gid) {
-        synchronized (mQueue) {
+        synchronized (this) {
             return moveToIndex(gid, mQueue.size() - 1);
         }
     }
 
     private boolean moveToIndex(long gid, int target) {
-        synchronized (mQueue) {
+        synchronized (this) {
             List<Long> list = new ArrayList<>(mQueue);
             int old = list.indexOf(gid);
             if (old < 0) {
@@ -224,7 +224,7 @@ public final class DownloadEngine implements AutoCloseable {
         return true;
     }
 
-    public void pause(long gid) {
+    public synchronized void pause(long gid) {
         Task task = mTasks.get(gid);
         if (task == null) {
             return;
@@ -239,7 +239,7 @@ public final class DownloadEngine implements AutoCloseable {
         notifyChanged();
     }
 
-    public void resume(long gid) {
+    public synchronized void resume(long gid) {
         Task task = mTasks.get(gid);
         if (task == null) {
             DownloadInfo info = mRepositories.downloads().get(gid);
@@ -258,15 +258,16 @@ public final class DownloadEngine implements AutoCloseable {
         notifyChanged();
     }
 
-    public void delete(long gid) {
+    public synchronized void delete(long gid) {
         Task task = mTasks.remove(gid);
         if (task != null) {
             task.stop = true;
-            if (task.queen != null) {
-                task.queen.cancel();
+            SpiderQueen queen = task.queen;
+            if (queen != null) {
+                queen.cancel();
             }
         }
-        mQueue.remove(gid);
+        mQueue.removeIf(id -> id == gid);
         mRepositories.downloads().delete(gid);
         notifyChanged();
     }
@@ -283,16 +284,18 @@ public final class DownloadEngine implements AutoCloseable {
             if (gid == null) {
                 continue;
             }
-            Task task = mTasks.get(gid);
-            if (task == null || task.info.state != DownloadInfo.STATE_WAIT || task.stop) {
-                continue;
+            Task task = startTask(gid);
+            if (task != null) {
+                runTask(task);
             }
-            runTask(task);
         }
     }
 
-    private void runTask(Task task) {
-        task.stop = false;
+    private synchronized Task startTask(long gid) {
+        Task task = mTasks.get(gid);
+        if (task == null || task.info.state != DownloadInfo.STATE_WAIT || task.stop) {
+            return null;
+        }
         task.failed.set(0);
         task.downloaded.set(0);
         task.info.state = DownloadInfo.STATE_DOWNLOAD;
@@ -300,16 +303,21 @@ public final class DownloadEngine implements AutoCloseable {
         task.info.downloaded = 0;
         task.info.finishTime = 0;
         task.info.total = Math.max(task.info.total, task.info.pages);
-        persist(task);
-        notifyChanged();
-
+        // Publish the worker before deletion can cancel this task.
         task.queen = new SpiderQueen(
                 mStorage, task.info, mFetcher, mPageThreads, task.originImage, mPageCacheReader);
         task.info.imageMode = task.originImage
                 ? DownloadInfo.IMAGE_MODE_ORIGIN
                 : DownloadInfo.IMAGE_MODE_NORMAL;
+        persist(task);
+        return task;
+    }
+
+    private void runTask(Task task) {
+        notifyChanged();
         long start = System.currentTimeMillis();
         try {
+            if (task.stop) return;
             if (task.info.pages <= 0) {
                 int knownPages = task.queen.getPages();
                 if (knownPages > 0) {
@@ -331,6 +339,7 @@ public final class DownloadEngine implements AutoCloseable {
                     }
                 }
             }
+            if (task.stop) return;
             task.queen.downloadAll(new SpiderQueen.DownloadListener() {
                 @Override
                 public void onPageSuccess(int index, int total, StorageRef file) {
@@ -393,6 +402,11 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     private synchronized void persist(Task task) {
+        // A cancelled worker may finish after deletion or replacement of its gid.
+        // Hold the same lock as delete through the repository write.
+        if (mTasks.get(task.info.gid) != task) {
+            return;
+        }
         mRepositories.downloads().upsert(task.info);
         task.lastPersist = System.currentTimeMillis();
     }
