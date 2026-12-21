@@ -72,6 +72,45 @@ class ReadPageCacheTest {
         assertTrue(Files.exists(other))
     }
 
+    @Test fun clearRemovesFreshPageTempsAndOnlyEmptyGalleryDirectories() {
+        val gallery = tmp.newFolder("123").toPath()
+        val fresh = Files.createTempFile(gallery, "page-", ".tmp")
+        val other = tmp.newFolder("456").toPath()
+        val note = Files.writeString(other.resolve("page-writing.tmp"), "keep")
+        val unrelated = tmp.newFolder("notes").toPath()
+        val outside = Files.createTempFile(unrelated, "page-", ".tmp")
+        val rootTemp = Files.createTempFile(tmp.root.toPath(), "page-", ".tmp")
+        cache.putIfAbsent(123, 1, false, png)
+        assertTrue(Files.exists(fresh))
+        assertTrue(cache.clear())
+        assertFalse(Files.exists(gallery))
+        assertEquals("keep", Files.readString(note))
+        assertTrue(Files.exists(outside))
+        assertTrue(Files.exists(rootTemp))
+        assertEquals(0L, cache.sizeBytes())
+        cache.putIfAbsent(123, 1, false, png)
+        assertArrayEquals(png, cache.get(123, 1, false))
+    }
+
+    @Test fun initialAndPeriodicScansOnlyRemoveExpiredPageTemps() {
+        val tasks = ArrayDeque<Runnable>()
+        var time = 0L
+        val disk = PageDiskCache({ tmp.root.toPath() }, executor = { tasks.add(it) }, clock = { time })
+        val gallery = tmp.newFolder("321").toPath()
+        val old = FileTime.fromMillis(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(25))
+        val stale = Files.setLastModifiedTime(Files.createTempFile(gallery, "page-", ".tmp"), old)
+        val recent = Files.createTempFile(gallery, "page-", ".tmp")
+        assertEquals(0L, disk.sizeBytes())
+        assertFalse(Files.exists(stale))
+        assertTrue(Files.exists(recent))
+        Files.setLastModifiedTime(recent, old)
+        time += TimeUnit.MINUTES.toNanos(30)
+        disk.sizeBytes()
+        tasks.single().run()
+        assertFalse(Files.exists(gallery))
+        assertEquals(0L, disk.sizeBytes())
+    }
+
     @Test fun corruptCollisionIsReplacedButValidWinnerIsKept() {
         val dir = tmp.newFolder("11").toPath()
         val file = Files.write(dir.resolve("4_normal.img"), byteArrayOf(1))

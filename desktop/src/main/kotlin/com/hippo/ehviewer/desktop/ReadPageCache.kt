@@ -7,6 +7,7 @@ import kotlinx.coroutines.asExecutor
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
@@ -47,6 +48,8 @@ internal open class PageDiskCache(
     private val total = AtomicLong()
     private val entries = ConcurrentHashMap<Path, Entry>()
     private val interval = TimeUnit.MINUTES.toNanos(30)
+    private val temporaryPage = Regex("""page-[0-9]+\.tmp""")
+    private val galleryDirectory = Regex("""[0-9]+""")
     @Volatile private var lastScan: Long? = null
     @Volatile final override var generation = 0L
         private set
@@ -80,23 +83,62 @@ internal open class PageDiskCache(
         record(file, null)
     }
 
-    private fun scan(): Map<Path, Entry> {
-        if (Files.notExists(root)) return emptyMap()
+    // Called under the exclusive gate, so no putIfAbsent can have a live temporary file.
+    private fun reconcile(clearAll: Boolean = false): Boolean {
         val snapshot = HashMap<Path, Entry>()
-        Files.walk(root).use { paths ->
-            paths.filter { it.fileName.toString().endsWith(".img") }.forEach { file ->
-                attributes(file)?.let { snapshot[file] = it }
+        val toDelete = mutableListOf<Path>()
+        val galleries = mutableSetOf<Path>()
+        val retained = mutableSetOf<Path>()
+        val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(24)
+        if (!Files.notExists(root)) {
+            Files.walk(root).use { paths ->
+                paths.forEach { file ->
+                    val name = file.fileName.toString()
+                    when {
+                        name.endsWith(".img") -> attributes(file)?.let {
+                            snapshot[file] = it
+                            if (!clearAll) retained.add(file.parent)
+                        }
+                        file.parent == root && galleryDirectory.matches(name) &&
+                            Files.isDirectory(file, NOFOLLOW_LINKS) -> galleries.add(file)
+                        file.parent in galleries && temporaryPage.matches(name) -> {
+                            val entry = attributes(file) ?: return@forEach
+                            if (clearAll || entry.modified.toMillis() < cutoff) toDelete.add(file)
+                            else retained.add(file.parent)
+                        }
+                        file.parent in galleries -> retained.add(file.parent)
+                    }
+                }
             }
         }
-        return snapshot
-    }
-
-    private fun reconcile() {
-        val snapshot = scan()
         entries.clear()
         entries.putAll(snapshot)
         total.set(snapshot.values.sumOf { it.size })
         lastScan = clock()
+
+        // Close the directory stream before deleting anything, especially on Windows.
+        var success = true
+        if (clearAll) toDelete.addAll(snapshot.keys)
+        for (file in toDelete) {
+            try {
+                delete(file)
+            } catch (e: IOException) {
+                success = false
+                log.warn("Cannot delete cached page $file", e)
+            }
+        }
+        for (dir in galleries) {
+            if (dir in retained) continue
+            try {
+                Files.deleteIfExists(dir)
+            } catch (_: DirectoryNotEmptyException) {
+                // Keep directories containing live pages or unrelated files.
+            } catch (e: IOException) {
+                success = false
+                log.warn("Cannot remove empty cache directory $dir", e)
+            }
+        }
+        return success
     }
 
     private fun initialize() {
@@ -202,17 +244,7 @@ internal open class PageDiskCache(
     fun clear(): Boolean = gate.write {
         generation++
         try {
-            reconcile()
-            var cleared = true
-            for (file in entries.keys.toList()) {
-                try {
-                    delete(file)
-                } catch (e: IOException) {
-                    cleared = false
-                    log.warn("Cannot delete cached page $file", e)
-                }
-            }
-            cleared
+            reconcile(clearAll = true)
         } catch (e: Exception) {
             log.warn("Cannot clear reading cache", e)
             false
