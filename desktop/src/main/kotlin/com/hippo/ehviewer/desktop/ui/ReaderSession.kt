@@ -107,10 +107,11 @@ internal class ReaderSession(
                 }
             }
         }
-        val bytes = fetchSlots.withPermit {
+        val page = fetchSlots.withPermit {
             checkActive()
-            checkNotNull(queen) { "没有可用的图片来源" }.fetchPageBytes(index)
+            checkNotNull(queen) { "没有可用的图片来源" }.fetchPage(index)
         }
+        val bytes = page.bytes()
         // Synchronous network calls can return after cancellation.
         checkActive()
         val result = decodeSlots.withPermit {
@@ -118,7 +119,8 @@ internal class ReaderSession(
             decode(bytes)
         }
         checkActive()
-        store.putIfAbsent(gid, index, origin, bytes, generation)
+        // A fallback URL can serve the opposite mode. Never poison the requested cache key.
+        store.putIfAbsent(gid, index, page.origin(), bytes, generation)
         return result
     }
 

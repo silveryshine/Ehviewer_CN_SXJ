@@ -16,7 +16,6 @@ import com.hippo.ehviewer.core.util.MimeTypes;
 import com.hippo.ehviewer.core.util.SparseArray;
 
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -48,6 +47,9 @@ public final class SpiderQueen implements AutoCloseable {
         default void onPageStart(int index, int total) {
         }
 
+        default void onPagePublished(int index, boolean origin) {
+        }
+
         default void onPageSuccess(int index, int total, StorageRef file) {
         }
 
@@ -59,7 +61,7 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     private final GalleryInfo mGalleryInfo;
-    private final Storage mStorage;
+    private final boolean mStaging;
     private final PageFetcher mFetcher;
     private final SpiderDen mSpiderDen;
     private final ExecutorService mExecutor;
@@ -95,7 +97,12 @@ public final class SpiderQueen implements AutoCloseable {
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads,
                        boolean downloadOriginImage, PageCacheReader pageCacheReader) {
-        mStorage = storage;
+        this(storage, galleryInfo, fetcher, threads, downloadOriginImage, pageCacheReader, false);
+    }
+
+    SpiderQueen(Storage storage, GalleryInfo galleryInfo, PageFetcher fetcher, int threads,
+                boolean downloadOriginImage, PageCacheReader pageCacheReader, boolean staging) {
+        mStaging = staging;
         mGalleryInfo = galleryInfo;
         mFetcher = fetcher;
         mSpiderDen = new SpiderDen(storage, galleryInfo);
@@ -143,8 +150,17 @@ public final class SpiderQueen implements AutoCloseable {
         }
     }
 
+    void stageIn(StorageRef directory) {
+        mSpiderDen.stageIn(directory);
+    }
+
     public StorageRef downloadPage(int index) throws Throwable {
-        byte[] data = fetchPageBytes(index);
+        return downloadPage(index, null);
+    }
+
+    private StorageRef downloadPage(int index, DownloadListener listener) throws Throwable {
+        PageData page = fetchPage(index);
+        byte[] data = page.bytes();
         if (isCancelled()) throw new IOException("Download cancelled");
         String extension = MimeTypes.extensionFromBytes(data);
         if (!mSpiderDen.prepareDownloadStorage()) {
@@ -156,15 +172,22 @@ public final class SpiderQueen implements AutoCloseable {
         }
         StorageRef file = dir.child(SpiderDen.generateImageFilename(index, extension));
         file.writeImageAtomically(data, this::isCancelled);
+        if (listener != null) listener.onPagePublished(index, page.origin());
         return file;
     }
 
     public byte[] fetchPageBytes(int index) throws Throwable {
+        return fetchPage(index).bytes();
+    }
+
+    public record PageData(byte[] bytes, boolean origin) {}
+
+    public PageData fetchPage(int index) throws Throwable {
         checkCancelled();
-        if (mPageCacheReader != null) {
+        if (!mStaging && mPageCacheReader != null) {
             byte[] cached = mPageCacheReader.get(mGalleryInfo.gid, index, mDownloadOriginImage);
             if (cached != null && cached.length > 0) {
-                return cached;
+                return new PageData(cached, mDownloadOriginImage);
             }
         }
         String pToken = ensurePToken(index);
@@ -187,7 +210,7 @@ public final class SpiderQueen implements AutoCloseable {
                 addCandidate(candidates, result.imageUrl);
                 addCandidate(candidates, result.originImageUrl);
             }
-            byte[] bytes = tryCandidates(candidates, pageUrl, index);
+            PageData bytes = tryCandidates(candidates, pageUrl, index, result.originImageUrl);
             if (bytes != null) {
                 return bytes;
             }
@@ -215,7 +238,7 @@ public final class SpiderQueen implements AutoCloseable {
                     addCandidate(candidates, api.originImageUrl);
                 }
                 addCandidate(candidates, api.otherImageUrl);
-                bytes = tryCandidates(candidates, pageUrl, index);
+                bytes = tryCandidates(candidates, pageUrl, index, api.originImageUrl);
                 if (bytes != null) {
                     return bytes;
                 }
@@ -236,11 +259,14 @@ public final class SpiderQueen implements AutoCloseable {
         if (isCancelled()) throw new java.util.concurrent.CancellationException("Spider closed");
     }
 
-    private byte[] tryCandidates(Set<String> candidates, String referer, int index) throws Throwable {
+    private PageData tryCandidates(Set<String> candidates, String referer, int index, String originUrl) throws Throwable {
         for (String candidate : candidates) {
             checkCancelled();
+            boolean origin = candidate.equals(originUrl);
+            if (mStaging && origin != mDownloadOriginImage) continue;
             try {
-                return mFetcher.fetchImage(candidate, referer);
+                byte[] bytes = mFetcher.fetchImage(candidate, referer);
+                if (bytes != null) return new PageData(bytes, origin);
             } catch (Image509Exception e) {
                 throw e;
             } catch (Throwable e) {
@@ -314,7 +340,7 @@ public final class SpiderQueen implements AutoCloseable {
                 return;
             }
             try {
-                StorageRef file = downloadPage(page);
+                StorageRef file = downloadPage(page, listener);
                 if (isCancelled()) return;
                 success.incrementAndGet();
                 lastError = null;
@@ -481,7 +507,7 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     private void persistLocked() {
-        if (!isCancelled() && mSpiderInfo != null) {
+        if (!mStaging && !isCancelled() && mSpiderInfo != null) {
             mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen);
         }
     }

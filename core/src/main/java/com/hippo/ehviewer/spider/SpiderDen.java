@@ -54,6 +54,10 @@ public final class SpiderDen {
         return parent.child(dirname);
     }
 
+    synchronized void stageIn(StorageRef directory) {
+        mDownloadDir = directory;
+    }
+
     public synchronized boolean prepareDownloadStorage() {
         if (mDownloadDir == null) {
             mDownloadDir = getGalleryDownloadDir(mStorage, mGalleryInfo);

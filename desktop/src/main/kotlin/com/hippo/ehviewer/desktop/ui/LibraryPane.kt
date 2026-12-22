@@ -404,10 +404,10 @@ private fun LibraryCard(
     }
 }
 
-private fun sourceLabel(item: LibraryItem): String = when (item.sourceType) {
+internal fun sourceLabel(item: LibraryItem): String = when (item.sourceType) {
     LibraryItem.SOURCE_ZIP -> "ZIP 归档"
     LibraryItem.SOURCE_SEVEN_ZIP -> "7z 归档"
-    else -> "下载目录"
+    else -> "下载目录 · ${modeText(item.imageMode)}"
 }
 
 private fun formatTime(time: Long): String {

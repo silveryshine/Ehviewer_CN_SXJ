@@ -20,9 +20,13 @@ public class DownloadInfo extends GalleryInfo {
     public static final int IMAGE_MODE_UNKNOWN = 0;
     public static final int IMAGE_MODE_NORMAL = 1;
     public static final int IMAGE_MODE_ORIGIN = 2;
+    public static final int IMAGE_MODE_MIXED = 3;
 
     public int state;
     public int imageMode = IMAGE_MODE_UNKNOWN;
+    /** Requested mode survives restart independently of the pages on disk. */
+    public int requestedImageMode = IMAGE_MODE_UNKNOWN;
+    public boolean replacePages;
     public int legacy;
     public long time;
     /** 最近一次完成下载的时间；0 表示未知（旧版本记录/未完成）。 */

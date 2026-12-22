@@ -8,6 +8,9 @@ import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
 import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.dao.DownloadInfo;
+import com.hippo.ehviewer.dao.LibraryItem;
+import java.util.function.Consumer;
+import java.util.concurrent.CancellationException;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,6 +38,13 @@ public final class DownloadEngine implements AutoCloseable {
         void onChanged();
     }
 
+    /** The installer stages pages, then runs its final database transaction via commit. */
+    public interface PageReplacement {
+        void install(DownloadInfo info, StorageRef target, Consumer<StorageRef> download,
+                     Runnable checkActive, Consumer<Runnable> commit) throws Exception;
+    }
+
+    private final PageReplacement mReplacement;
     private final Storage mStorage;
     private final Repositories mRepositories;
     private final PageFetcher mFetcher;
@@ -65,6 +75,12 @@ public final class DownloadEngine implements AutoCloseable {
 
     public DownloadEngine(Storage storage, Repositories repositories, PageFetcher fetcher, int pageThreads,
                           PageCacheReader pageCacheReader) {
+        this(storage, repositories, fetcher, pageThreads, pageCacheReader, null);
+    }
+
+    public DownloadEngine(Storage storage, Repositories repositories, PageFetcher fetcher, int pageThreads,
+                          PageCacheReader pageCacheReader, PageReplacement replacement) {
+        mReplacement = replacement;
         mStorage = storage;
         mRepositories = repositories;
         mFetcher = fetcher;
@@ -91,6 +107,18 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public synchronized DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage) {
+        return enqueue(info, label, originImage, false);
+    }
+
+    // Pause and queue under one lock. The single worker drains every old writer
+    // (including a cancelled/deleted attempt) before it starts staging this task.
+    public synchronized DownloadInfo redownload(GalleryInfo info, String label, boolean originImage) {
+        if (mReplacement == null) throw new IllegalStateException("No page installer");
+        pause(info.gid);
+        return enqueue(info, label, originImage, true);
+    }
+
+    private DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage, boolean replace) {
         if (!mRunning) throw new IllegalStateException("Download engine is closed");
         Task existing = mTasks.get(info.gid);
         if (existing != null && (existing.info.state == DownloadInfo.STATE_DOWNLOAD
@@ -103,7 +131,21 @@ public final class DownloadEngine implements AutoCloseable {
         }
         copyInfo(info, download);
         download.label = label;
-        download.imageMode = originImage
+        LibraryItem local = mRepositories.library() == null ? null : mRepositories.library().get(info.gid);
+        if (local == null && info instanceof LibraryItem item) local = item;
+        if (local != null && LibraryItem.SOURCE_DOWNLOAD.equals(local.sourceType)) {
+            download.imageMode = local.imageMode;
+            if (download.pages <= 0) download.pages = local.pages;
+            String name = local.downloadDirname != null ? local.downloadDirname : local.sourcePath;
+            if (name != null && !name.isBlank() && !name.contains("/") && !name.contains("\\")
+                    && !name.contains(":") && !name.equals(".") && !name.equals("..")
+                    && mRepositories.downloads().getDirname(info.gid) == null) {
+                mRepositories.downloads().putDirname(info.gid, name);
+            }
+        }
+        download.total = download.pages > 0 ? download.pages : download.total;
+        download.replacePages = replace;
+        download.requestedImageMode = originImage
                 ? DownloadInfo.IMAGE_MODE_ORIGIN
                 : DownloadInfo.IMAGE_MODE_NORMAL;
         download.time = System.currentTimeMillis();
@@ -298,7 +340,7 @@ public final class DownloadEngine implements AutoCloseable {
                 if (task == null || task.info.state != DownloadInfo.STATE_WAIT) continue;
                 DownloadInfo info = task.info;
                 info.state = DownloadInfo.STATE_DOWNLOAD;
-                info.imageMode = task.originImage ? DownloadInfo.IMAGE_MODE_ORIGIN : DownloadInfo.IMAGE_MODE_NORMAL;
+                info.requestedImageMode = task.originImage ? DownloadInfo.IMAGE_MODE_ORIGIN : DownloadInfo.IMAGE_MODE_NORMAL;
                 info.queueOrder = -1;
                 info.finished = 0;
                 info.downloaded = 0;
@@ -349,7 +391,12 @@ public final class DownloadEngine implements AutoCloseable {
                 }
             }
             if (queen.isCancelled()) return;
-            queen.downloadAll(new SpiderQueen.DownloadListener() {
+            SpiderQueen.DownloadListener listener = new SpiderQueen.DownloadListener() {
+                @Override
+                public void onPagePublished(int index, boolean origin) {
+                    recordPublishedMode(attempt, origin);
+                }
+
                 @Override
                 public void onPageSuccess(int index, int total, StorageRef file) {
                     synchronized (DownloadEngine.this) {
@@ -367,19 +414,39 @@ public final class DownloadEngine implements AutoCloseable {
                 public void onPageFailure(int index, int total, Throwable error) {
                     Logs.w(TAG, "Page failed: " + index, error);
                 }
-            });
+            };
+            if (info.replacePages) {
+                if (mReplacement == null || info.pages <= 0) throw new IllegalStateException("Cannot replace pages");
+                StorageRef target = SpiderDen.getGalleryDownloadDir(mStorage, info);
+                mReplacement.install(info, target, staged -> {
+                    queen.stageIn(staged);
+                    queen.downloadAll(listener);
+                }, () -> {
+                    if (queen.isCancelled()) throw new CancellationException();
+                }, transaction -> commitReplacement(attempt, transaction));
+            } else {
+                // Missing all pages is a fresh download, even if metadata still names an old mode.
+                StorageRef dir = SpiderDen.getExistingGalleryDownloadDir(mStorage, info);
+                if (dir != null && dir.isDirectory()) {
+                    for (int i = 0; i < info.pages; i++) {
+                        if (queen.isCancelled()) return;
+                        if (SpiderDen.findImageFile(dir, i) != null) {
+                            attempt.hasPages = true;
+                            break;
+                        }
+                    }
+                }
+                queen.downloadAll(listener);
+            }
             completed = true;
         } catch (Throwable e) {
             if (!queen.isCancelled()) Logs.e(TAG, "Download failed: " + info.gid, e);
         } finally {
             synchronized (this) {
                 try {
-                    if (isCurrent(attempt)) {
+                    if (isCurrent(attempt) && !attempt.committed) {
                         boolean success = completed && info.pages > 0 && info.downloaded == info.pages;
-                        info.state = success ? DownloadInfo.STATE_FINISH : DownloadInfo.STATE_FAILED;
-                        info.finishTime = success ? System.currentTimeMillis() : 0;
-                        info.remaining = Math.max(0, info.total - info.downloaded);
-                        info.speed = 0;
+                        finish(info, success);
                         persist(task);
                     }
                 } finally {
@@ -390,6 +457,53 @@ public final class DownloadEngine implements AutoCloseable {
             }
             notifyChanged();
         }
+    }
+
+    // Called only for newly published files, never for skipped pages or staged replacements.
+    private synchronized void recordPublishedMode(Attempt attempt, boolean origin) {
+        Task task = attempt.task;
+        DownloadInfo info = task.info;
+        if (info.replacePages || mTasks.get(info.gid) != task) return;
+        int mode = origin ? DownloadInfo.IMAGE_MODE_ORIGIN : DownloadInfo.IMAGE_MODE_NORMAL;
+        if (attempt.hasPages && info.imageMode != mode) mode = DownloadInfo.IMAGE_MODE_MIXED;
+        attempt.hasPages = true;
+        if (mode == info.imageMode) return;
+        info.imageMode = mode;
+        persist(task);
+        LibraryItem item = mRepositories.library() == null ? null : mRepositories.library().get(info.gid);
+        if (item != null && LibraryItem.SOURCE_DOWNLOAD.equals(item.sourceType)) {
+            item.imageMode = mode;
+            mRepositories.library().upsert(item);
+        }
+    }
+
+    // Keep the engine -> repository lock order. Pause/delete can win until this point.
+    private synchronized void commitReplacement(Attempt attempt, Runnable transaction) {
+        if (!isCurrent(attempt)) throw new CancellationException();
+        DownloadInfo info = attempt.task.info;
+        if (info.downloaded != info.pages) throw new IllegalStateException("Incomplete replacement");
+        int previous = info.imageMode;
+        info.imageMode = info.requestedImageMode;
+        info.replacePages = false;
+        finish(info, true);
+        try {
+            transaction.run();
+            attempt.committed = true;
+        } finally {
+            if (!attempt.committed) {
+                info.imageMode = previous;
+                info.replacePages = true;
+                info.state = DownloadInfo.STATE_DOWNLOAD;
+                info.finishTime = 0;
+            }
+        }
+    }
+
+    private static void finish(DownloadInfo info, boolean success) {
+        info.state = success ? DownloadInfo.STATE_FINISH : DownloadInfo.STATE_FAILED;
+        info.finishTime = success ? System.currentTimeMillis() : 0;
+        info.remaining = Math.max(0, info.total - info.downloaded);
+        info.speed = 0;
     }
 
     private synchronized void persist(Task task) {
@@ -426,6 +540,9 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     private static boolean isOriginTask(DownloadInfo info) {
+        if (info.requestedImageMode != DownloadInfo.IMAGE_MODE_UNKNOWN) {
+            return info.requestedImageMode == DownloadInfo.IMAGE_MODE_ORIGIN;
+        }
         if (info.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN) {
             return true;
         }
@@ -480,12 +597,15 @@ public final class DownloadEngine implements AutoCloseable {
         final PageFetcher fetcher;
         final SpiderQueen queen;
         final CountDownLatch stopped = new CountDownLatch(1);
+        boolean hasPages;
+        boolean committed;
 
         Attempt(Task task) {
             this.task = task;
             calls = mFetcher instanceof OkHttpPageFetcher http ? http.newCallScope() : null;
             fetcher = calls == null ? mFetcher : new OkHttpPageFetcher(calls.getClient());
-            queen = new SpiderQueen(mStorage, task.info, fetcher, mPageThreads, task.originImage, mPageCacheReader);
+            queen = new SpiderQueen(mStorage, task.info, fetcher, mPageThreads, task.originImage,
+                    mPageCacheReader, task.info.replacePages);
         }
 
         void cancel() {

@@ -111,7 +111,7 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
                 if (missingLocalImages) {
                     "此条目存在缺页或页数未知；补全下载会按设置中的默认下载分辨率只补缺失页面，不覆盖已有图片。"
                 } else {
-                    "此条目已有本地图片；下载原图/下载1280px 会清除现有文件，并按相反档位重下。"
+                    "新页全部下载并校验通过后才替换旧页，保留阅读进度和其他文件。混合档重下时统一下载原图。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -195,12 +195,6 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
             },
         )
     }
-}
-
-private fun sourceLabel(item: LibraryItem): String = when (item.sourceType) {
-    LibraryItem.SOURCE_ZIP -> "ZIP 归档"
-    LibraryItem.SOURCE_SEVEN_ZIP -> "7z 归档"
-    else -> "下载目录"
 }
 
 private fun formatLibraryTime(time: Long): String {

@@ -101,15 +101,20 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
     val entry = repos.pendingInstall() ?: return
     val work = entry.work
     try {
-        val id = UUID.fromString(work.fileName.toString().removePrefix(".eh-archive-"))
-        require(work.isAbsolute && work.normalize() == work && work.fileName.toString() == ".eh-archive-$id")
+        val name = work.fileName.toString()
+        val redownload = name.startsWith(".eh-redownload-")
+        val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
+        val id = UUID.fromString(name.removePrefix(prefix))
+        require(work.isAbsolute && work.normalize() == work && name == "$prefix$id")
         check(Files.isDirectory(entry.target, NOFOLLOW_LINKS)) { "画廊目录不可用：${entry.target}" }
         check(!Files.isSymbolicLink(work))
         when (entry.phase) {
             InstallPhase.BACKING_UP, InstallPhase.REPLACING, InstallPhase.RESTORING -> entry.restore(repos)
             InstallPhase.COMMITTED -> {
                 entry.rescueLegacyImages()
-                ArchiveTaskStore(repos.databaseFile.toAbsolutePath().parent).clearCommitted(entry.taskId)
+                if (!redownload) {
+                    ArchiveTaskStore(repos.databaseFile.toAbsolutePath().parent).clearCommitted(entry.taskId)
+                }
             }
             InstallPhase.EXTRACTING, InstallPhase.ROLLED_BACK -> Unit
         }

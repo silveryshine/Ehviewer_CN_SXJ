@@ -1432,7 +1432,7 @@ class MainViewModel {
     private suspend fun runArchiveTask(task: ArchiveTask) {
         val target = withContext(Dispatchers.IO) {
             check(DesktopBootstrap.get().repositories.pendingInstall() == null) {
-                "有未完成的归档恢复，请从托盘退出并重启后再试"
+                "正在重下或替换画廊，请稍后重试。若任务已结束，请从托盘退出并重启以恢复文件。"
             }
             archiveTarget(task).also { verifyArchiveDirectory(it) }
         }
@@ -2169,6 +2169,10 @@ class MainViewModel {
 
     fun loadLibrary() {
         route = Route.Library
+        refreshLibrary()
+    }
+
+    private fun refreshLibrary() {
         libraryState = libraryState.copy(loading = true, error = null)
         scope.launch {
             try {
@@ -2207,6 +2211,9 @@ class MainViewModel {
                         },
                     )
                     downloadLabels = loaded.labels
+                    libraryDetailItem?.let { detail ->
+                        libraryDetailItem = loaded.items.firstOrNull { it.gid == detail.gid }
+                    }
                 }
                 logger.info("library loaded: {} items", loaded.items.size)
                 libraryScanJob?.cancel()
@@ -2254,7 +2261,12 @@ class MainViewModel {
             runCatching {
                 repos.inTransaction {
                     for (item in batch) {
-                        repos.library().upsert(item)
+                        // A repair or replacement may have committed since the scan started.
+                        val current = repos.library().get(item.gid) ?: continue
+                        if (current.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN) {
+                            current.imageMode = item.imageMode
+                            repos.library().upsert(current)
+                        }
                     }
                 }
             }.onFailure { logger.warn("library image-mode persist failed", it) }
@@ -2369,6 +2381,7 @@ class MainViewModel {
             missingPages,
         )
         var mode: Int? = when (item.imageMode) {
+            DownloadInfo.IMAGE_MODE_MIXED -> DownloadInfo.IMAGE_MODE_MIXED
             DownloadInfo.IMAGE_MODE_ORIGIN -> DownloadInfo.IMAGE_MODE_ORIGIN
             DownloadInfo.IMAGE_MODE_NORMAL -> DownloadInfo.IMAGE_MODE_NORMAL
             else -> null
@@ -2645,7 +2658,7 @@ class MainViewModel {
     }
 
     fun isLibraryOrigin(item: LibraryItem): Boolean =
-        item.imageMode == DownloadInfo.IMAGE_MODE_ORIGIN
+        isCurrentOrigin(item.imageMode)
 
     private fun hasLocalLibraryImages(item: LibraryItem): Boolean {
         val storage = DesktopBootstrap.get().storage()
@@ -2654,11 +2667,8 @@ class MainViewModel {
             ?: return false
         if (!dir.exists() || !dir.isDirectory()) return false
         val children = dir.children() ?: return false
-        return children.any { child ->
-            !child.isDirectory() && SpiderDen.SUPPORT_IMAGE_EXTENSIONS.any { extension ->
-                child.name().endsWith(extension, ignoreCase = true)
-            }
-        }
+        return LibraryLocalFiles.pageNumbers(children.filterNot { it.isDirectory }.map { it.name() })
+            .any { item.pages <= 0 || it < item.pages }
     }
 
     /**
@@ -2676,7 +2686,6 @@ class MainViewModel {
                 libraryState = libraryState.copy(message = "正在检查本地缺页…")
             }
             val outcome = withContext(Dispatchers.IO) {
-                val platform = DesktopBootstrap.get()
                 val engine = engine()
                 val downloadStates = engine.getAll().associateBy { it.gid }
                 var queued = 0
@@ -2706,15 +2715,7 @@ class MainViewModel {
                         item.pages = scan.knownPages
                         item.total = maxOf(item.total, scan.knownPages)
                     }
-                    // Two-argument enqueue intentionally uses the configured
-                    // default resolution instead of the item's old mode.
-                    engine.enqueue(item, item.label)
-                    item.imageMode = if (origin) {
-                        DownloadInfo.IMAGE_MODE_ORIGIN
-                    } else {
-                        DownloadInfo.IMAGE_MODE_NORMAL
-                    }
-                    platform.repositories.library().upsert(item)
+                    engine.enqueue(item, item.label, origin)
                     queued++
                 }
                 LibraryCompletionOutcome(
@@ -2743,7 +2744,6 @@ class MainViewModel {
     fun redownloadLibraryItemsReverse(items: List<LibraryItem>) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                val platform = DesktopBootstrap.get()
                 val engine = engine()
                 var count = 0
                 var noLocalImages = 0
@@ -2757,29 +2757,14 @@ class MainViewModel {
                         noLocalImages++
                         continue
                     }
-                    val targetOrigin = !isLibraryOrigin(item)
-                    val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
-                    dir?.children()?.forEach { child ->
-                        if (!child.isDirectory()) {
-                            child.delete()
-                        }
-                    }
-                    engine.delete(item.gid)
-                    engine.enqueue(item, item.label, targetOrigin)
-                    item.lastPage = 0
-                    item.imageMode = if (targetOrigin) {
-                        DownloadInfo.IMAGE_MODE_ORIGIN
-                    } else {
-                        DownloadInfo.IMAGE_MODE_NORMAL
-                    }
-                    platform.repositories.library().upsert(item)
+                    engine.redownload(item, item.label, !isLibraryOrigin(item))
                     count++
                 }
                 Triple(count, noLocalImages, archived)
             }
             libraryState = libraryState.copy(
                 message = buildString {
-                    append("已按各自当前档位反向重下：${result.first} 项")
+                    append("已加入重下队列：${result.first} 项，混合档统一下载原图")
                     if (result.second > 0) append("，跳过无本地图片 ${result.second} 项")
                     if (result.third > 0) append("，跳过归档 ${result.third} 项")
                 },
@@ -2819,10 +2804,15 @@ class MainViewModel {
                     downloadLabels = labels
                     downloadQueueOrder = queue
                     val currentActive = items.asSequence()
-                        .filter { it.state != DownloadInfo.STATE_FINISH }
+                        .filter { it.state == DownloadInfo.STATE_WAIT || it.state == DownloadInfo.STATE_DOWNLOAD }
                         .map { it.gid }
                         .toSet()
                     finishedIds = activeDownloadIds - currentActive
+                    for (gid in finishedIds) {
+                        resolutionCache.remove(gid)
+                        libraryScanCache.remove(gid)
+                    }
+                    if (finishedIds.isNotEmpty()) downloadResolutions = HashMap(resolutionCache)
                     activeDownloadIds = currentActive
                     currentDetailGid?.let { gid ->
                         detailDownload = items.firstOrNull { it.gid == gid }
@@ -2831,7 +2821,7 @@ class MainViewModel {
                 if (finishedIds.isNotEmpty()) {
                     logger.info("downloads finished; refreshing library: {}", finishedIds)
                     withContext(Dispatchers.Swing) {
-                        if (route == Route.Library) loadLibrary()
+                        if (route == Route.Library || route is Route.LibraryDetail) refreshLibrary()
                     }
                 }
                 // 已完成的任务不在下载页展示，无需为几千条历史记录逐张解析图片。
@@ -3172,19 +3162,9 @@ class MainViewModel {
     }
 
     fun redownload(info: DownloadInfo, origin: Boolean) {
-        resolutionCache.remove(info.gid)
         scope.launch {
             withContext(Dispatchers.IO) {
-                val platform = DesktopBootstrap.get()
-                val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
-                dir?.children()?.forEach { child ->
-                    if (!child.isDirectory()) {
-                        child.delete()
-                    }
-                }
-                val engine = engine()
-                engine.delete(info.gid)
-                engine.enqueue(info, info.label, origin)
+                engine().redownload(info, info.label, origin)
             }
             refreshDownloads()
         }

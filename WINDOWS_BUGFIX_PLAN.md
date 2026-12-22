@@ -23,11 +23,12 @@
 | 已修复，保留回归 | 4 | B01–B04 |
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
 | 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
-| 待修复或防御性加固 | 15 | B05、B06、B08–B10、第二轮其余 9 项及 F01 |
+| 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
+| 待修复或防御性加固 | 13 | B05、B08、B09、第二轮其余 9 项及 F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前三批已完成，下一步处理第 4 批安全重下与分辨率。第 4 批依赖第 3 批的任务退出保证和第 2 批的替换恢复机制。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前四批已完成，下一步处理第 5 批配置与数据目录安全。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -67,7 +68,7 @@ P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心�
 
 ### 尚未确认的产品选择
 
-B05 的暂停任务处理、B10 的混合档位展示均为建议。先保持旧库可读、已有文件可恢复，在对应测试中写明所选行为。涉及丢弃用户数据、改变导出格式或新增不可逆迁移时，先确认具体规则。L02、M11 不计入本轮待办。
+B05 的暂停任务处理为建议，B10 的混合档位规则见第 4 批修复结果。先保持旧库可读、已有文件可恢复，在对应测试中写明所选行为。涉及丢弃用户数据、改变导出格式或新增不可逆迁移时，先确认具体规则。L02、M11 不计入本轮待办。
 
 **验证依据** 上轮已用临时数据库复现 H01、H04、H05、M08、M09。M08 通过构造嵌套调用复现，当前未发现生产调用链嵌套。其余项来自源码和调用时序核对，竞态与故障场景需补可重复测试。未勾选的验收条件仍为待执行目标。
 
@@ -380,7 +381,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　两个入口统一停止并等待同 gid 旧写入结束。新页下载到独立目录，完整校验后再可恢复地替换，只操作程序管理的页文件。禁止遍历删除目录下全部普通文件。
 
-- [ ] **验收 B06**　两个入口都要覆盖文件占用、断网、取消、空间不足和替换中强杀。失败可恢复旧画廊，成功无旧页混入，用户图片、笔记及阅读进度保留。
+- [x] **验收 B06**　两个入口都要覆盖文件占用、断网、取消、空间不足和替换中强杀。失败可恢复旧画廊，成功无旧页混入，用户图片、笔记及阅读进度保留。
 
 ### B10 · P1　按默认分辨率补下载缺页时，任务刚入队就把整个画廊标成了本次下载的档位
 
@@ -392,7 +393,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　分离请求档位与已落盘状态，保持按默认档位补缺页的行为。完成后依据实际结果更新，混合或无法确认时不得声称全本同档。
 
-- [ ] **验收 B10**　测试 99 页原图补 1 页普通图、同档补全、失败及重启，验证下载列表、本地库和下次重下方向一致。
+- [x] **验收 B10**　测试 99 页原图补 1 页普通图、同档补全、失败及重启，验证下载列表、本地库和下次重下方向一致。
 
 补充跨模块集成测试。保留 B03 对损坏页重新下载、有效页跳过及单页安全发布的保证。
 
@@ -403,6 +404,15 @@ fun filterIdSurvivesReloadAndUpdate() {
 - **B06** 同时检查 `redownloadLibraryItemsReverse`（约 2839 行）和 `redownload`（约 3253 行）。当前两个入口都在 `engine.delete` 前调用 `child.delete()` 且忽略返回值。让旧请求在新任务入队后返回，或让 Windows 独占第二页，验证不会跳过残留旧页后宣告成功。成功后同页只应有一种有效扩展名，用户文件逐字节不变。失败时检查实际旧页仍可阅读。
 - **B10** 跟踪 `completeLibraryDownloads` → `DownloadEngine.enqueue/startTask` → `MainViewModel` 同步下载结果到本地库。引擎还用 `isOriginTask` 恢复下载档位，直接把任务字段改成未知会影响续传。先构造 3 页样本，第 1、3 页原图，第 2 页缺失，默认普通档。检查入队、失败、重启、成功四个时点。未知来源可保守显示未知，已有页不可因补全被清掉。
 - 如复用归档替换代码，注意 `archive_install` 是单槽记录，普通重下与归档不能覆盖彼此的恢复记录。普通任务结束也不能误清另一归档的任务 JSON 或 ZIP。
+
+### 第 4 批修复结果
+
+- 两个入口都调用 `DownloadEngine.redownload`。在引擎锁内暂停旧任务并入队，单个画廊工作线程等旧页线程全部退出后才处理新任务。待处理和下载中的同一 gid 不重复入队。重启时从下载记录的 `replacePages` 恢复重下意图。
+- 重下在目标画廊下的 `.eh-redownload-<UUID>/new` 中重新取图，跳过阅读缓存，不接受另一档的回退链接。单页发布前解码校验，整批核对页数、连续编号和完整性。只替换当前页数范围内的八位页名，保留其他文件、子目录、`.ehviewer` 和阅读进度。暂停或失败后清理暂存页，再继续时从头重下。
+- 重下和归档共用 `archive_install` 单槽，槽位已占用时后来的安装失败，可稍后重试。备份与恢复共用同一套流程，只有归档提交清理会处理任务 JSON 和 ZIP。重下的任务完成、本地库档位及 COMMITTED 标记在同一 SQLite 事务中提交。提交前中断回滚，提交后中断保留新页。
+- `requestedImageMode` 记录请求档位，旧数据缺失该字段时沿用原恢复规则。`imageMode` 记录本地档位。补全跳过已有页，只有新页成功写入才合并实际来源档位。不同档或已有页来源不明时显示“混合或未确认”，重下默认统一为原图。若旧页全缺，从首张新页重新判断。阅读器新缓存按实际返回的档位写入。
+
+新增 14 个测试。Core 81 项和 Desktop 134 项全部通过。使用真实 SQLite、Windows 文件占用和独立 JVM 强杀验证，网络与磁盘写满使用替身或故障注入，未手动操作客户端或连接真实站点。
 
 ## 数据目录与持久化
 
@@ -607,6 +617,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
 # H04、B07、M07、M12、L01、L03
 .\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTask*Test" --configure-on-demand
+# B06、B10
+.\gradlew.bat :desktop:test --tests "*RedownloadTest" --tests "*ArchiveInstallerTest" --configure-on-demand
 # H03、M02、M04、M03、H02、M05 和重下相关的核心回归
 .\gradlew.bat :core:test --tests "*DownloadEngineTest" --tests "*SpiderQueen*Test" --tests "*SpiderInfoTest" --tests "*SpiderDenTest" --configure-on-demand
 # 目录切换、阅读缓存及阅读会话回归
@@ -637,3 +649,5 @@ fun filterIdSurvivesReloadAndUpdate() {
 | H03 | 本轮工作区 | 暂停、退出与最后一页写入竞争 | `pauseAndCloseDrainFinalPageBeforeReportingStopped`、`closeAndRestartRestoresActiveBeforeReorderedQueueAndSkipsPaused` 通过 | 写入未退出时等待超时，关闭后可恢复队列 |
 | M02 | 本轮工作区 | 取消后仍提交页面，可能被线程池拒绝 | `cancellationBeforeSubmissionCannotBeReset`、`cancellingOnFirstPageDoesNotWaitForUnsubmittedPages`、`pauseCancelsActualOkHttpCallAndWaitsForExit` 通过 | 覆盖提交前、领取页面中和阻塞请求期间取消 |
 | M04 | 本轮工作区 | 重复入队，旧回调覆盖新状态 | `queueIsUniqueAcrossPauseResumeEnqueueAndRestore`、`rapidResumeDoesNotReviveCancelledAttempt` 通过 | 覆盖排序、重复恢复和连续 10 次暂停恢复 |
+| B06 | 本轮工作区 | 先删除旧文件，写入失败可能丢失原画廊 | `RedownloadTest`、`processDeathDuringRedownloadRestoresBothOriginals` 通过 | 覆盖旧写入迟到、文件占用、断网、取消、写入失败、事务冲突、提交失败与替换中强杀 |
+| B10 | 本轮工作区 | 补全入队即改写整本档位 | `repairOneOfHundredPersistsMixedModeAcrossRestart` 等通过 | 覆盖同档、混合、全部缺页、部分失败、回退来源、重启续传和重下方向 |

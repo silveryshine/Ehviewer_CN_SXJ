@@ -1,6 +1,10 @@
 package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.spider.DownloadEngine
+import com.hippo.ehviewer.dao.LibraryItem
+import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.desktop.platform.PageImages
 import com.hippo.ehviewer.desktop.isImageEntry
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import java.util.UUID
@@ -44,9 +48,62 @@ internal fun installArchive(
     taskId: Long,
     checkActive: () -> Unit,
     commit: (Int) -> Unit,
+): Int = installPages(target, repos, taskId, false, checkActive,
+    stage = { extractPages(zip, it, expectedPages, checkActive) },
+    commitGuard = { it.run() }, commit = commit)
+
+internal fun pageReplacement(root: Path, repos: SqliteRepositories) =
+    DownloadEngine.PageReplacement { info, directory, download, checkActive, guard ->
+        val target = (directory as NioStorageRef).path.toAbsolutePath().normalize()
+        require(target.parent == root.toAbsolutePath().normalize() && !Files.isSymbolicLink(target)) {
+            "重下目录无效：$target"
+        }
+        Files.createDirectories(target)
+        // Windows junctions can redirect writes even when isSymbolicLink returns false.
+        require(target.toRealPath() == root.toRealPath().resolve(target.fileName)) { "重下目录已重定向：$target" }
+        installPages(target, repos, info.gid, true, checkActive::run, stage = { staged ->
+            download.accept(NioStorageRef(staged))
+            checkActive.run()
+            check(info.pages > 0 && info.downloaded == info.pages) { "重下未完成，保留原画廊" }
+            // Every page was decoded before atomic publication. Recheck the staged files and sequence.
+            val files = Files.list(staged).use { it.sorted().toList() }
+            check(files.size == info.pages)
+            files.forEachIndexed { index, file ->
+                checkActive.run()
+                val name = file.fileName.toString()
+                check(pageName.matches(name) && name.take(8).toInt() == index + 1 &&
+                    Files.isRegularFile(file, NOFOLLOW_LINKS) && PageImages.complete(file)) {
+                    "重下页面无效：$file"
+                }
+            }
+            files
+        }, commitGuard = guard::accept) { count ->
+            repos.downloads().upsert(info)
+            repos.library().get(info.gid)?.takeIf { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }?.let {
+                it.imageMode = info.imageMode
+                it.pages = count
+                it.total = count
+                it.width = 0
+                it.height = 0
+                it.sizeBytes = -1
+                repos.library().upsert(it)
+            }
+        }
+    }
+
+private fun installPages(
+    target: Path,
+    repos: SqliteRepositories,
+    taskId: Long,
+    redownload: Boolean,
+    checkActive: () -> Unit,
+    stage: (Path) -> List<Path>,
+    commitGuard: (Runnable) -> Unit,
+    commit: (Int) -> Unit,
 ): Int {
     Files.createDirectories(target)
-    val work = target.toAbsolutePath().normalize().resolve(".eh-archive-${UUID.randomUUID()}")
+    val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
+    val work = target.toAbsolutePath().normalize().resolve(prefix + UUID.randomUUID())
     val entry = ArchiveJournal(work, taskId)
     repos.beginInstall(entry)
     val count: Int
@@ -55,10 +112,14 @@ internal fun installArchive(
         verifyArchiveDirectory(work)
         Files.createDirectory(entry.backup)
         Files.createDirectory(entry.staged)
-        val pages = extractPages(zip, entry.staged, expectedPages, checkActive)
+        val pages = stage(entry.staged)
         count = pages.size
         val old = Files.list(target).use { stream ->
-            stream.filter { pageName.matches(it.fileName.toString()) && Files.isRegularFile(it, NOFOLLOW_LINKS) }
+            stream.filter { file ->
+                val name = file.fileName.toString()
+                pageName.matches(name) && (!redownload || name.take(8).toInt() <= count) &&
+                    Files.isRegularFile(file, NOFOLLOW_LINKS)
+            }
                 .toList()
         }
         entry.writePlan(old, pages)
@@ -73,9 +134,11 @@ internal fun installArchive(
             Files.move(file, target.resolve(file.fileName))
         }
         checkActive()
-        repos.inTransaction {
-            commit(count)
-            repos.advanceInstall(work, InstallPhase.COMMITTED)
+        commitGuard {
+            repos.inTransaction {
+                commit(count)
+                repos.advanceInstall(work, InstallPhase.COMMITTED)
+            }
         }
     } catch (failure: Throwable) {
         try {

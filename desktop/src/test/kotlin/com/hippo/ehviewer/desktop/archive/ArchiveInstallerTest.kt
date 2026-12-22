@@ -5,6 +5,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.dao.DownloadInfo
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -201,7 +203,11 @@ class ArchiveInstallerTest {
         assertEquals("keep", Files.readString(file))
     }
 
-    @Test fun processDeathAfterFirstReplacementRestoresBothOriginals() {
+    @Test fun processDeathAfterFirstReplacementRestoresBothOriginals() = interruptInstall(false)
+
+    @Test fun processDeathDuringRedownloadRestoresBothOriginals() = interruptInstall(true)
+
+    private fun interruptInstall(redownload: Boolean) {
         val first = Files.writeString(target.resolve("00000001.png"), "first")
         val second = Files.writeString(target.resolve("00000002.png"), "second")
         val db = tmp.root.toPath().resolve("ehviewer.db")
@@ -210,10 +216,11 @@ class ArchiveInstallerTest {
             loader.urLs.joinToString(File.pathSeparator) { File(it.toURI()).path }
         } else System.getProperty("java.class.path")
         val output = tmp.newFile()
+        val source = if (redownload) Files.write(tmp.newFile().toPath(), png) else archive(png, png)
         val child = ProcessBuilder(
             Path.of(System.getProperty("java.home"), "bin", "java").toString(),
             "-cp", classpath, InterruptedInstall::class.java.name,
-            db.toString(), target.toString(), archive(png, png).toString(),
+            db.toString(), target.toString(), source.toString(), redownload.toString(),
         ).redirectErrorStream(true).redirectOutput(output).start()
         try {
             assertTrue(child.waitFor(30, TimeUnit.SECONDS))
@@ -239,9 +246,21 @@ private object InterruptedInstall {
         val target = Path.of(args[1])
         val first = target.resolve("00000001.png")
         SqliteRepositories(Path.of(args[0])).use { repos ->
-            installArchive(Path.of(args[2]), target, 2, repos, 42, {
+            val check = Runnable {
                 if (Files.exists(first) && Files.size(first) > 5L) Runtime.getRuntime().halt(42)
-            }) { error("Expected interruption") }
+            }
+            if (args[3].toBoolean()) {
+                val info = DownloadInfo(42).apply { pages = 2 }
+                pageReplacement(target.parent, repos).install(info, NioStorageRef(target), { dir ->
+                    repeat(info.pages) { index ->
+                        val name = com.hippo.ehviewer.spider.SpiderDen.generateImageFilename(index, ".png")
+                        Files.copy(Path.of(args[2]), (dir as NioStorageRef).path.resolve(name))
+                        info.downloaded++
+                    }
+                }, check) { error("Expected interruption") }
+            } else {
+                installArchive(Path.of(args[2]), target, 2, repos, 42, check::run) { error("Expected interruption") }
+            }
         }
     }
 }

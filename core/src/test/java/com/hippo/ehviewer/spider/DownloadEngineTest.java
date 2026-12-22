@@ -258,7 +258,8 @@ public class DownloadEngineTest {
             assertTrue(nextFinished.await(5, TimeUnit.SECONDS));
             if (replace) {
                 assertEquals("new", afterDelete.get().label);
-                assertEquals(DownloadInfo.IMAGE_MODE_ORIGIN, afterDelete.get().imageMode);
+                assertEquals(DownloadInfo.IMAGE_MODE_ORIGIN, afterDelete.get().requestedImageMode);
+                assertEquals(DownloadInfo.IMAGE_MODE_UNKNOWN, afterDelete.get().imageMode);
             } else {
                 assertNull(afterDelete.get());
             }

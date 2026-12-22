@@ -224,9 +224,9 @@ fun DownloadsPane(viewModel: MainViewModel) {
                 title = { Text(if (target.origin) "下载原图" else "下载1280px") },
                 text = {
                     Text(
-                        "会删除该画廊已下载的图片，并按" +
+                        "将按" +
                             (if (target.origin) "原图" else " 1280px") +
-                            "重新入队。"
+                            "重新下载。全部页面校验通过后才替换旧页，保留阅读进度和其他文件。"
                     )
                 },
                 confirmButton = {
@@ -310,7 +310,10 @@ private fun DownloadRow(
                     style = MaterialTheme.typography.labelMedium,
                 )
                 Text(
-                    "档位：${modeText(info, resolution)} · 分辨率：${resolution ?: "—"}",
+                    "本地：${modeText(info.imageMode, resolution)} · 分辨率：${resolution ?: "—"}" +
+                        if (info.state != DownloadInfo.STATE_FINISH && info.requestedImageMode != DownloadInfo.IMAGE_MODE_UNKNOWN) {
+                            " · ${if (info.replacePages) "重下" else "请求"}：${modeText(info.requestedImageMode)}"
+                        } else "",
                     style = MaterialTheme.typography.labelSmall,
                 )
                 val progress = if (info.total > 0) {
@@ -362,7 +365,7 @@ private fun DownloadRow(
                 }
 
                 DownloadInfo.STATE_FINISH -> {
-                    val currentOrigin = isCurrentOrigin(info, resolution)
+                    val currentOrigin = isCurrentOrigin(info.imageMode, resolution)
                     Button(onClick = { viewModel.openReader(info) }) { Text("阅读") }
                     Spacer(Modifier.width(6.dp))
                     Button(onClick = { onRedownload(info, !currentOrigin) }) {
@@ -387,21 +390,21 @@ private fun DownloadRow(
     }
 }
 
-private fun modeText(info: DownloadInfo, resolution: String?): String = when (info.imageMode) {
+internal fun modeText(mode: Int, resolution: String? = null): String = when (mode) {
+    DownloadInfo.IMAGE_MODE_MIXED -> "混合或未确认"
     DownloadInfo.IMAGE_MODE_ORIGIN -> "原图"
     DownloadInfo.IMAGE_MODE_NORMAL -> "1280px"
     else -> when {
         resolution == null -> "未知"
-        resolution.startsWith("1280×") -> "1280px（推断）"
-        else -> "原图（推断）"
+        isCurrentOrigin(mode, resolution) -> "原图（推断）"
+        else -> "1280px（推断）"
     }
 }
 
-private fun isCurrentOrigin(info: DownloadInfo, resolution: String?): Boolean = when (info.imageMode) {
-    DownloadInfo.IMAGE_MODE_ORIGIN -> true
-    DownloadInfo.IMAGE_MODE_NORMAL -> false
-    else -> resolution != null && !resolution.startsWith("1280×")
-}
+// A single sample cannot establish a mixed gallery's mode. Offer to unify it as original.
+internal fun isCurrentOrigin(mode: Int, resolution: String? = null): Boolean =
+    mode == DownloadInfo.IMAGE_MODE_ORIGIN ||
+        (mode == DownloadInfo.IMAGE_MODE_UNKNOWN && (resolution?.substringBefore('×')?.toIntOrNull() ?: 0) > 1280)
 
 @Composable
 private fun ArchiveTaskCard(task: ArchiveTask, viewModel: MainViewModel) {
