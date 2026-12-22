@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,7 @@ import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.desktop.archive.ArchiveTask
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
+import com.hippo.ehviewer.desktop.archive.ArchiveRetry
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -143,7 +145,9 @@ fun DownloadsPane(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
 
-        viewModel.archiveTask
+        val issue = viewModel.archiveStorageIssue.collectAsState().value
+        ArchiveStorageNotice(issue, viewModel::retryArchiveStorage, Modifier.padding(horizontal = 16.dp))
+        viewModel.archiveTask.takeUnless { issue?.retry == ArchiveRetry.CLEANUP }
             ?.takeIf { it.status != ArchiveTaskStatus.DONE && it.status != ArchiveTaskStatus.CANCELLED }
             ?.let { ArchiveTaskCard(it, viewModel) }
 

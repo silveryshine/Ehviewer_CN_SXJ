@@ -15,20 +15,40 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
+import com.hippo.ehviewer.desktop.archive.ArchiveRetry
+import com.hippo.ehviewer.desktop.archive.ArchiveStorageIssue
+
+@Composable
+internal fun ArchiveStorageNotice(issue: ArchiveStorageIssue?, retry: () -> Unit, modifier: Modifier = Modifier) {
+    if (issue == null) return
+    Column(modifier) {
+        Text(issue.message, color = MaterialTheme.colorScheme.error)
+        val label = when (issue.retry) {
+            ArchiveRetry.RESTORE -> "重新读取归档任务"
+            ArchiveRetry.SAVE -> "重试保存"
+            ArchiveRetry.CLEANUP -> "重试清理"
+            null -> null
+        }
+        if (label != null) TextButton(onClick = retry) { Text(label) }
+    }
+}
 
 @Composable
 fun ArchiveDownloadDialog(viewModel: MainViewModel) {
     val state = viewModel.archiveUi ?: return
-    val task = viewModel.archiveTask
+    val issue = viewModel.archiveStorageIssue.collectAsState().value
+    val task = viewModel.archiveTask.takeUnless { issue?.retry == ArchiveRetry.CLEANUP }
     AlertDialog(
         onDismissRequest = viewModel::closeArchiveDialog,
         title = { Text("归档下载") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ArchiveStorageNotice(issue, viewModel::retryArchiveStorage)
                 if (state.loading) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp)
@@ -79,7 +99,7 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = viewModel::cancelArchiveDownload) { Text("取消") }
                     }
-                } else if (!viewModel.canStartArchiveDownload) {
+                } else if (!viewModel.canStartArchiveDownload && issue == null) {
                     Text("正在结束上一个归档任务，请稍候…")
                 } else if (task?.status == ArchiveTaskStatus.CANCELLED) {
                     Text("已取消")

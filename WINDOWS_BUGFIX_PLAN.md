@@ -191,6 +191,17 @@ if (queen != null) {
 
 回归入口为 `ArchiveRecoveryTest`、`ArchiveInstallerTest`、`ArchiveTaskTest`。覆盖替换前、替换中、提交后强制终止及重复恢复。不得放宽 B01 的八位页名限制。
 
+### M07 补充验收　任务读写失败与重试
+
+以下用例在 `ArchiveTaskControllerTest` 中覆盖，仅涉及归档任务记录，不改变 L02 的页序规则。
+
+- [x] 首次创建或恢复下载时保存失败，不发起网络请求。用户选择新下载替换失败任务时，先发布新记录，再清理旧 ZIP。
+- [x] 下载中途保存失败时继续下载并提示，下次进度保存成功后清除警告。暂停时最终状态保存失败可手动重试。
+- [x] 读取失败时阻止创建新归档任务，其他功能仍可用。Windows 文件锁用例验证旧记录字节不变，解除占用后重试可恢复原任务。格式损坏且已隔离的文件不阻止新建。
+- [x] 取消状态写入失败仍尝试停止和清理。任务记录清理失败时保留重试入口，在清理成功前不覆盖记录。
+
+本轮工作区新增 9 个测试，Core 74 项、Desktop 120 项全部通过。磁盘写入失败使用故障注入，未手动操作客户端或访问真实归档网站。
+
 ### 恢复决策与故障注入
 
 从 `ArchiveRecoveryTest.prepare/advance/replace/verifyRestart` 复用临时目录。安装工作目录是画廊下的 `.eh-archive-<UUID>/`，内含 `new/`、`old/`、`transaction.json`。下载任务文件在配置目录，临时 ZIP 在其 `archive-tmp/` 下。两组文件生命周期不同。

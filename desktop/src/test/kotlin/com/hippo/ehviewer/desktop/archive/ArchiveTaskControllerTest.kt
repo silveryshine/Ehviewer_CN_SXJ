@@ -6,9 +6,11 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import com.sun.nio.file.ExtendedOpenOption
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -23,6 +25,173 @@ class ArchiveTaskControllerTest {
     }
     private val next by lazy {
         task.copy(id = 101, gid = 43, tempPath = zip.resolveSibling("43-101.zip").toString())
+    }
+
+    private val record by lazy { root.resolve("archive_task.json") }
+    @Volatile private var failWrites = false
+    private val unreliable by lazy {
+        ArchiveTaskStore(root) { temp, destination ->
+            if (failWrites) throw IOException("disk full")
+            Files.move(temp, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    @Test fun unreadableRecordBlocksReplacementUntilRetryRestoresPausedTask() = runBlocking {
+        val paused = task.copy(status = ArchiveTaskStatus.PAUSED)
+        store.save(paused)
+        Files.writeString(zip, "partial")
+        val retained = Files.move(record, root.resolve("retained"))
+        Files.createDirectory(record)
+        val controller = ArchiveTaskController(this, store, { fail("unexpected download") }, {})
+        assertNull(controller.restore())
+        assertEquals(ArchiveRetry.RESTORE, controller.storageIssue.value?.retry)
+        assertNull(controller.retryStorage())
+        assertFalse(controller.canStart)
+        assertFalse(controller.start(next))
+        assertTrue(Files.isDirectory(record))
+        Files.delete(record)
+        Files.move(retained, record)
+        assertEquals(paused, controller.retryStorage())
+        assertNull(controller.storageIssue.value)
+        assertFalse(controller.canStart)
+        assertEquals("partial", Files.readString(zip))
+    }
+
+    @Test fun failedFirstSaveDoesNotStartNetworkOrDiscardFailedTask() = runBlocking {
+        val failed = task.copy(status = ArchiveTaskStatus.FAILED)
+        store.save(failed)
+        Files.writeString(zip, "partial")
+        val controller = ArchiveTaskController(this, unreliable, { fail("unexpected download") }, {})
+        assertEquals(failed, controller.restore())
+        failWrites = true
+        assertFalse(controller.start(next))
+        assertTrue(controller.storageIssue.value!!.message.contains("disk full"))
+        controller.resume()
+        assertNotNull(controller.storageIssue.value)
+        assertEquals(failed, store.load())
+        assertEquals("partial", Files.readString(zip))
+    }
+
+    @Test fun windowsReadLockBlocksNewTasksWithoutChangingOldRecord() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val paused = task.copy(status = ArchiveTaskStatus.PAUSED)
+        store.save(paused).getOrThrow()
+        val before = Files.readAllBytes(record)
+        val controller = ArchiveTaskController(this, store, { fail("unexpected download") }, {})
+        Files.newByteChannel(record, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_READ).use {
+            assertNull(controller.restore())
+            assertEquals(ArchiveRetry.RESTORE, controller.storageIssue.value?.retry)
+            assertFalse(controller.start(next))
+        }
+        assertArrayEquals(before, Files.readAllBytes(record))
+        assertEquals(paused, controller.retryStorage())
+        assertNull(controller.storageIssue.value)
+    }
+
+    @Test fun failedCreationCanBeRetriedAfterDiskRecovers() = runBlocking {
+        val attempts = AtomicInteger()
+        val controller = ArchiveTaskController(this, unreliable, { worker ->
+            attempts.incrementAndGet()
+            worker.status = ArchiveTaskStatus.DONE
+        }) {}
+        withContext(Dispatchers.Swing) {
+            failWrites = true
+            assertFalse(controller.start(task))
+            assertNull(store.load())
+            assertTrue(controller.canStart)
+            assertNotNull(controller.storageIssue.value)
+            failWrites = false
+            assertTrue(controller.start(task))
+            assertNull(controller.storageIssue.value)
+        }
+        val workers = coroutineContext.job.children.toList()
+        withTimeout(5000) { workers.joinAll() }
+        assertEquals(1, attempts.get())
+    }
+
+    @Test fun damagedRecordIsIsolatedAndDoesNotBlockNewDownloads() = runBlocking {
+        Files.writeString(record, "{")
+        val controller = ArchiveTaskController(this, store, {}, {})
+        assertNull(controller.restore())
+        assertTrue(controller.canStart)
+        assertTrue(controller.storageIssue.value!!.message.contains("archive_task.json.invalid-"))
+        assertNull(controller.storageIssue.value!!.retry)
+        assertFalse(Files.exists(record))
+    }
+
+    @Test fun progressWriteFailureIsNonFatalAndNextCheckpointClearsWarning() = runBlocking {
+        val done = CompletableDeferred<Unit>()
+        lateinit var controller: ArchiveTaskController
+        controller = ArchiveTaskController(this, unreliable, { worker ->
+            failWrites = true
+            worker.downloadedBytes = 7
+            controller.checkpoint(worker)
+            assertNotNull(controller.storageIssue.value)
+            assertEquals(0L, store.load()!!.downloadedBytes)
+            failWrites = false
+            worker.downloadedBytes = 14
+            controller.checkpoint(worker)
+            assertNull(controller.storageIssue.value)
+            assertEquals(14L, store.load()!!.downloadedBytes)
+            worker.status = ArchiveTaskStatus.DONE
+        }) { if (it.status == ArchiveTaskStatus.DONE) done.complete(Unit) }
+        withContext(Dispatchers.Swing) { assertTrue(controller.start(task)) }
+        withTimeout(5000) { done.await() }
+    }
+
+    @Test fun pausedSnapshotCanBeSavedAfterStorageRecovers() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val controller = ArchiveTaskController(this, unreliable, { worker ->
+            worker.downloadedBytes = 17
+            entered.complete(Unit)
+            awaitCancellation()
+        }) {}
+        withContext(Dispatchers.Swing) { controller.start(task) }
+        withTimeout(5000) { entered.await() }
+        failWrites = true
+        withContext(Dispatchers.Swing) { controller.pause() }
+        val workers = coroutineContext.job.children.toList()
+        withTimeout(5000) { workers.joinAll() }
+        assertEquals(ArchiveRetry.SAVE, controller.storageIssue.value?.retry)
+        assertFalse(controller.canStart)
+        assertEquals(ArchiveTaskStatus.DOWNLOADING, store.load()?.status)
+        failWrites = false
+        withContext(Dispatchers.Swing) { controller.retryStorage() }
+        assertNull(controller.storageIssue.value)
+        assertEquals(ArchiveTaskStatus.PAUSED, store.load()?.status)
+        assertEquals(17L, store.load()?.downloadedBytes)
+    }
+
+    @Test fun cancellationStillCleansUpWhenSavingCancelledStateFails() = runBlocking {
+        Files.writeString(zip, "partial")
+        store.save(task.copy(status = ArchiveTaskStatus.PAUSED))
+        val controller = ArchiveTaskController(this, unreliable, {}, {})
+        controller.restore()
+        failWrites = true
+        controller.cancel()
+        assertNull(controller.storageIssue.value)
+        assertNull(store.load())
+        assertFalse(Files.exists(zip))
+        assertTrue(controller.canStart)
+    }
+
+    @Test fun failedCleanupBlocksReplacementAndCanBeRetried() = runBlocking {
+        Files.writeString(zip, "partial")
+        store.save(task.copy(status = ArchiveTaskStatus.PAUSED))
+        val controller = ArchiveTaskController(this, unreliable, {}, {})
+        controller.restore()
+        Files.delete(record)
+        Files.createDirectory(record)
+        failWrites = true
+        controller.cancel()
+        assertEquals(ArchiveRetry.CLEANUP, controller.storageIssue.value?.retry)
+        assertFalse(controller.start(next))
+        assertTrue(Files.exists(zip))
+        Files.delete(record)
+        controller.retryStorage()
+        assertNull(controller.storageIssue.value)
+        assertFalse(Files.exists(zip))
+        assertTrue(controller.canStart)
     }
 
     @Test fun completedDownloadAllowsAnotherGalleryWithoutRestart() = runBlocking {

@@ -43,35 +43,36 @@ internal class ArchiveTaskStore(
     }
 
     // Keep filesystem failures visible to recovery. Only malformed contents are quarantined.
-    private fun read(): ArchiveTask? {
+    private fun read(onQuarantined: (Path) -> Unit = {}): ArchiveTask? {
         if (Files.notExists(file, NOFOLLOW_LINKS)) return null
-        if (Files.isSymbolicLink(file)) return quarantine(IllegalArgumentException("归档任务文件不能是符号链接"))
+        if (Files.isSymbolicLink(file)) return quarantine(IllegalArgumentException("归档任务文件不能是符号链接"), onQuarantined)
         val text = try {
             Files.readString(file)
         } catch (e: CharacterCodingException) {
-            return quarantine(e)
+            return quarantine(e, onQuarantined)
         }
         return try {
             ArchiveTaskCodec.fromJson(text).also { require(it.id > 0) { "缺少归档任务 ID" } }
         } catch (e: Exception) {
-            quarantine(e)
+            quarantine(e, onQuarantined)
         }
     }
 
-    private fun quarantine(error: Exception): Nothing? {
+    private fun quarantine(error: Exception, onQuarantined: (Path) -> Unit = {}): Nothing? {
         val retained = file.resolveSibling("archive_task.json.invalid-${UUID.randomUUID()}")
         Files.move(file, retained)
         log.warn("归档任务文件损坏，已隔离到 $retained", error)
+        onQuarantined(retained)
         return null
     }
 
-    fun load(): ArchiveTask? = synchronized(lock) {
-        val task = read() ?: return null
-        if (zipPath(task) == null) return quarantine(IllegalArgumentException("归档临时路径无效"))
+    fun load(onQuarantined: (Path) -> Unit = {}): ArchiveTask? = synchronized(lock) {
+        val task = read(onQuarantined) ?: return null
+        if (zipPath(task) == null) return quarantine(IllegalArgumentException("归档临时路径无效"), onQuarantined)
         task
     }
 
-    fun save(task: ArchiveTask): Unit = synchronized(lock) {
+    fun save(task: ArchiveTask, replacing: ArchiveTask? = null): Result<Unit> = synchronized(lock) {
         try {
             Files.createDirectories(root)
             val temp = Files.createTempFile(root, "archive_task-", ".tmp")
@@ -87,7 +88,18 @@ internal class ArchiveTaskStore(
             }
         } catch (e: Exception) {
             log.warn("无法保存归档任务 ${task.id}", e)
+            return Result.failure(e)
         }
+        // The previous ZIP stays resumable until the new record is safely published.
+        if (replacing != null) {
+            try {
+                val previous = zipPath(replacing)
+                if (previous != null && previous != zipPath(task)) Files.deleteIfExists(previous)
+            } catch (e: Exception) {
+                log.warn("新任务已保存，旧归档临时文件清理失败 ${replacing.id}", e)
+            }
+        }
+        Result.success(Unit)
     }
 
     /** Called after commit. An unrelated task belongs to a different download. */
@@ -103,14 +115,16 @@ internal class ArchiveTaskStore(
         Files.deleteIfExists(file)
     }
 
-    fun discard(task: ArchiveTask): Unit = synchronized(lock) {
+    fun discard(task: ArchiveTask): Result<Unit> = synchronized(lock) {
         try {
             val saved = read()
-            if (saved != null && saved.id != task.id) return
+            check(saved == null || saved.id == task.id) { "归档任务已变更，请重新读取" }
             zipPath(task)?.let { Files.deleteIfExists(it) }
             if (saved != null) Files.deleteIfExists(file)
+            Result.success(Unit)
         } catch (e: Exception) {
             log.warn("无法清理归档任务 ${task.id}", e)
+            Result.failure(e)
         }
     }
 }

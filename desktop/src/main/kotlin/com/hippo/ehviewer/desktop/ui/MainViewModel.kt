@@ -387,6 +387,7 @@ class MainViewModel {
     private var archiveDetail: GalleryDetail? = null
     private val archiveStore = ArchiveTaskStore(DesktopBootstrap.get().configDirectory)
     private val archiveController = ArchiveTaskController(scope, archiveStore, ::runArchiveTask, ::updateArchiveTask)
+    internal val archiveStorageIssue = archiveController.storageIssue
     var canStartArchiveDownload by mutableStateOf(false)
         private set
 
@@ -1412,9 +1413,14 @@ class MainViewModel {
             status = ArchiveTaskStatus.DOWNLOADING,
             message = "准备下载归档…",
         )
-        if (!archiveController.start(task)) {
+        if (!archiveController.start(task) && archiveStorageIssue.value == null) {
             archiveUi = archiveUi?.copy(error = "请等待当前归档任务结束，或先取消已暂停的任务")
         }
+    }
+
+    fun retryArchiveStorage() {
+        archiveTask = archiveController.retryStorage()
+        canStartArchiveDownload = archiveController.canStart
     }
 
     fun pauseArchiveDownload() = archiveController.pause()
