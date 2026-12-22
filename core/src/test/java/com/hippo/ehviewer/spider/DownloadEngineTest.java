@@ -22,6 +22,7 @@ import com.hippo.ehviewer.dao.DownloadLabel;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -34,15 +35,197 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import okhttp3.Call;
+import okhttp3.OkHttpClient;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class DownloadEngineTest {
 
+    @Test(timeout = 10000)
+    public void queueIsUniqueAcrossPauseResumeEnqueueAndRestore() throws Exception {
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        try (DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1)) {
+            engine.enqueue(gallery(1L, "active"), null);
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(gallery(2L, "B"), null);
+            engine.enqueue(gallery(3L, "C"), null);
+            engine.pause(2L);
+            assertEquals(List.of(3L), engine.getQueueOrder());
+            engine.resume(2L);
+            engine.resume(2L);
+            engine.resume(1L);
+            engine.enqueue(gallery(2L, "B"), null);
+            engine.resumePending();
+            assertEquals(DownloadInfo.STATE_DOWNLOAD, downloads.get(1L).state);
+            assertEquals(List.of(3L, 2L), engine.getQueueOrder());
+            assertTrue(downloads.get(3L).queueOrder < downloads.get(2L).queueOrder);
+            assertTrue(engine.moveUp(2L));
+            assertEquals(List.of(2L, 3L), engine.getQueueOrder());
+            assertTrue(downloads.get(2L).queueOrder < downloads.get(3L).queueOrder);
+            CountDownLatch finished = new CountDownLatch(1);
+            List<Long> order = new ArrayList<>();
+            engine.setListener(() -> {
+                for (long gid : List.of(2L, 3L)) {
+                    if (downloads.get(gid).state == DownloadInfo.STATE_FINISH && !order.contains(gid)) order.add(gid);
+                }
+                if (order.size() == 2) finished.countDown();
+            });
+            fetcher.release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+            assertEquals(List.of(2L, 3L), order);
+            assertEquals(3, fetcher.imageCalls.size());
+        } finally {
+            fetcher.release.countDown();
+        }
+    }
+
     @Test
     public void deletedDownloadStaysDeletedAfterWorkerExits() throws Exception {
         checkDeletedDownload(false);
+    }
+
+    @Test(timeout = 10000)
+    public void pauseAndCloseDrainFinalPageBeforeReportingStopped() throws Exception {
+        for (boolean close : List.of(false, true)) {
+            TestStorage storage = new TestStorage();
+            GalleryInfo info = gallery(42L, "final page");
+            TestRef file = (TestRef) SpiderDen.getGalleryDownloadDir(storage, info).child("00000001.jpg");
+            CountDownLatch writing = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            file.beforePublish = () -> {
+                writing.countDown();
+                try {
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            };
+            FakeDownloadRepository downloads = new FakeDownloadRepository();
+            DownloadEngine engine = new DownloadEngine(storage, new FakeRepositories(downloads), new FakeFetcher(), 1);
+            try {
+                engine.enqueue(info, null);
+                assertTrue(writing.await(5, TimeUnit.SECONDS));
+                if (close) {
+                    engine.close();
+                    assertFalse(engine.awaitTermination(0, TimeUnit.SECONDS));
+                } else {
+                    assertFalse(engine.pauseAndAwait(info.gid, 0, TimeUnit.SECONDS));
+                }
+                release.countDown();
+                if (close) {
+                    assertTrue(engine.awaitTermination(5, TimeUnit.SECONDS));
+                    assertEquals(DownloadInfo.STATE_WAIT, downloads.get(info.gid).state);
+                } else {
+                    assertTrue(engine.pauseAndAwait(info.gid, 5, TimeUnit.SECONDS));
+                    assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(info.gid).state);
+                }
+                assertFalse(file.exists());
+                assertEquals(0, downloads.get(info.gid).downloaded);
+            } finally {
+                release.countDown();
+                engine.close();
+            }
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void rapidResumeDoesNotReviveCancelledAttempt() throws Exception {
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        BlockingFetcher fetcher = new BlockingFetcher();
+        CountDownLatch finished = new CountDownLatch(1);
+        try (DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), fetcher, 1)) {
+            engine.enqueue(gallery(42L, "active"), null);
+            assertTrue(fetcher.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(gallery(43L, "next"), null);
+            for (int i = 0; i < 10; i++) {
+                engine.pause(42L);
+                engine.resume(42L);
+            }
+            assertEquals(List.of(43L, 42L), engine.getQueueOrder());
+            CountDownLatch observedWaiting = new CountDownLatch(1);
+            engine.setListener(() -> {
+                if (downloads.get(43L).state == DownloadInfo.STATE_DOWNLOAD
+                        && downloads.get(42L).state == DownloadInfo.STATE_WAIT) observedWaiting.countDown();
+                if (downloads.get(42L).state == DownloadInfo.STATE_FINISH) finished.countDown();
+            });
+            fetcher.release.countDown();
+            assertTrue(observedWaiting.await(5, TimeUnit.SECONDS));
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+            assertEquals(3, fetcher.imageCalls.size());
+            assertEquals(1, downloads.get(42L).downloaded);
+            assertTrue(engine.getQueueOrder().isEmpty());
+        } finally {
+            fetcher.release.countDown();
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void pauseCancelsActualOkHttpCallAndWaitsForExit() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicReference<Call> active = new AtomicReference<>();
+        // Intercept before any network access. Hold the request after cancel to test the drain boundary.
+        OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+            active.set(chain.call());
+            started.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException("simulated network exit");
+        }).build();
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        try (DownloadEngine engine = new DownloadEngine(
+                new TestStorage(), new FakeRepositories(downloads), client)) {
+            engine.enqueue(gallery(42L, "network"), null);
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertFalse(engine.pauseAndAwait(42L, 0, TimeUnit.SECONDS));
+            assertTrue(active.get().isCanceled());
+            release.countDown();
+            assertTrue(engine.pauseAndAwait(42L, 5, TimeUnit.SECONDS));
+            assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(42L).state);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void closeAndRestartRestoresActiveBeforeReorderedQueueAndSkipsPaused() throws Exception {
+        FakeDownloadRepository downloads = new FakeDownloadRepository();
+        FakeRepositories repos = new FakeRepositories(downloads);
+        BlockingFetcher first = new BlockingFetcher();
+        DownloadEngine engine = new DownloadEngine(new TestStorage(), repos, first, 1);
+        try {
+            engine.enqueue(gallery(1L, "active"), null);
+            assertTrue(first.started.await(5, TimeUnit.SECONDS));
+            engine.enqueue(gallery(2L, "second"), null);
+            engine.enqueue(gallery(3L, "third"), null);
+            engine.enqueue(gallery(4L, "paused"), null);
+            assertTrue(engine.moveUp(3L));
+            engine.pause(4L);
+        } finally {
+            engine.close();
+            first.release.countDown();
+        }
+        assertTrue(engine.awaitTermination(5, TimeUnit.SECONDS));
+        BlockingFetcher second = new BlockingFetcher();
+        try (DownloadEngine restored = new DownloadEngine(new TestStorage(), repos, second, 1)) {
+            restored.resumePending();
+            assertTrue(second.started.await(5, TimeUnit.SECONDS));
+            assertEquals(DownloadInfo.STATE_DOWNLOAD, downloads.get(1L).state);
+            assertEquals(DownloadInfo.STATE_PAUSED, downloads.get(4L).state);
+            assertEquals(List.of(3L, 2L), restored.getQueueOrder());
+        } finally {
+            second.release.countDown();
+        }
     }
 
     @Test
@@ -553,6 +736,7 @@ public class DownloadEngineTest {
     }
 
     private static class TestRef implements StorageRef {
+        Runnable beforePublish = () -> {};
         private final String name;
         private final boolean directory;
         private final Map<String, TestRef> children = new LinkedHashMap<>();
@@ -619,6 +803,7 @@ public class DownloadEngineTest {
 
         @Override
         public void writeImageAtomically(byte[] bytes, java.util.function.BooleanSupplier cancelled) {
+            beforePublish.run();
             if (!cancelled.getAsBoolean()) {
                 data = bytes.clone();
                 exists = true;

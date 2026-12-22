@@ -27,6 +27,10 @@ public final class OkHttpPageFetcher implements PageFetcher {
         mClient = client;
     }
 
+    ScopedHttpCalls newCallScope() {
+        return new ScopedHttpCalls(mClient);
+    }
+
     @Override
     public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) throws Throwable {
         return EhEngine.getGalleryPage(null, mClient, pageUrl, gid, galleryToken);

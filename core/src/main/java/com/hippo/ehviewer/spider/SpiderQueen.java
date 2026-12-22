@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -68,7 +69,8 @@ public final class SpiderQueen implements AutoCloseable {
     private final Object mLock = new Object();
     private final AtomicBoolean mTriedMultiPageViewer = new AtomicBoolean(false);
     private final AtomicBoolean mTriedDetailPages = new AtomicBoolean(false);
-    private final AtomicBoolean mCancelled = new AtomicBoolean(false);
+    private final CountDownLatch mCancelled = new CountDownLatch(1);
+    private final int mThreads;
 
     private volatile SpiderInfo mSpiderInfo;
     private volatile int mPages;
@@ -100,7 +102,8 @@ public final class SpiderQueen implements AutoCloseable {
         mPages = galleryInfo.pages > 0 ? galleryInfo.pages : -1;
         mDownloadOriginImage = downloadOriginImage;
         mPageCacheReader = pageCacheReader;
-        mExecutor = Executors.newFixedThreadPool(Math.max(1, threads), runnable -> {
+        mThreads = Math.max(1, threads);
+        mExecutor = Executors.newFixedThreadPool(mThreads, runnable -> {
             Thread thread = new Thread(runnable, "spider-queen");
             thread.setDaemon(true);
             return thread;
@@ -142,7 +145,7 @@ public final class SpiderQueen implements AutoCloseable {
 
     public StorageRef downloadPage(int index) throws Throwable {
         byte[] data = fetchPageBytes(index);
-        if (mCancelled.get()) throw new IOException("Download cancelled");
+        if (isCancelled()) throw new IOException("Download cancelled");
         String extension = MimeTypes.extensionFromBytes(data);
         if (!mSpiderDen.prepareDownloadStorage()) {
             throw new IOException("Can't prepare download directory");
@@ -152,7 +155,7 @@ public final class SpiderQueen implements AutoCloseable {
             throw new IOException("Download directory is null");
         }
         StorageRef file = dir.child(SpiderDen.generateImageFilename(index, extension));
-        file.writeImageAtomically(data, mCancelled::get);
+        file.writeImageAtomically(data, this::isCancelled);
         return file;
     }
 
@@ -230,7 +233,7 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     private void checkCancelled() {
-        if (mCancelled.get()) throw new java.util.concurrent.CancellationException("Spider closed");
+        if (isCancelled()) throw new java.util.concurrent.CancellationException("Spider closed");
     }
 
     private byte[] tryCandidates(Set<String> candidates, String referer, int index) throws Throwable {
@@ -248,77 +251,110 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     public void downloadAll(DownloadListener listener) {
-        int total = getPages();
+        int total = isCancelled() ? 0 : getPages();
         if (total <= 0) {
             listener.onFinished(0, 0);
             return;
         }
-        mCancelled.set(false);
-        CountDownLatch latch = new CountDownLatch(total);
+        int workers = Math.min(total, mThreads);
+        CountDownLatch finished = new CountDownLatch(workers);
+        AtomicInteger next = new AtomicInteger();
         AtomicInteger success = new AtomicInteger();
         AtomicInteger failed = new AtomicInteger();
 
-        for (int index = 0; index < total; index++) {
-            final int page = index;
-            mExecutor.execute(() -> {
-                try {
-                    if (mCancelled.get()) {
-                        return;
-                    }
-                    StorageRef existing = SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page);
-                    if (existing != null) {
-                        success.incrementAndGet();
-                        listener.onPageSuccess(page, total, existing);
-                        return;
-                    }
-                    listener.onPageStart(page, total);
-                    Throwable lastError = null;
-                    for (int attempt = 0; attempt < 3; attempt++) {
-                        if (mCancelled.get()) {
-                            return;
-                        }
-                        try {
-                            StorageRef file = downloadPage(page);
-                            success.incrementAndGet();
-                            lastError = null;
-                            listener.onPageSuccess(page, total, file);
-                            break;
-                        } catch (Image509Exception e) {
-                            lastError = e;
-                            sleep(3000L * (attempt + 1));
-                        } catch (Throwable e) {
-                            lastError = e;
-                            break;
-                        }
-                    }
-                    if (mCancelled.get()) return;
-                    if (lastError != null) {
-                        failed.incrementAndGet();
-                        listener.onPageFailure(page, total, lastError);
-                    }
-                    persist();
-                } finally {
-                    latch.countDown();
+        // Submit only one loop per page thread. Admission and shutdown share a lock
+        // independent of mLock, which may be held during a blocking token request.
+        for (int i = 0; i < workers; i++) {
+            synchronized (mExecutor) {
+                if (isCancelled()) {
+                    finished.countDown();
+                    continue;
                 }
-            });
+                mExecutor.execute(() -> {
+                    try {
+                        while (!isCancelled()) {
+                            int page = next.getAndIncrement();
+                            if (page >= total) break;
+                            downloadOne(page, total, listener, success, failed);
+                        }
+                    } finally {
+                        finished.countDown();
+                    }
+                });
+            }
         }
 
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            cancel();
+        // Even when interrupted, never signal completion while a writer can still publish.
+        boolean interrupted = false;
+        while (finished.getCount() != 0) {
+            try {
+                finished.await();
+            } catch (InterruptedException e) {
+                interrupted = true;
+                cancel();
+            }
         }
+        if (interrupted) Thread.currentThread().interrupt();
         listener.onFinished(success.get(), failed.get());
     }
 
+    private void downloadOne(int page, int total, DownloadListener listener,
+                             AtomicInteger success, AtomicInteger failed) {
+        StorageRef existing = SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page);
+        if (isCancelled()) return;
+        if (existing != null) {
+            success.incrementAndGet();
+            listener.onPageSuccess(page, total, existing);
+            return;
+        }
+        listener.onPageStart(page, total);
+        Throwable lastError = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (isCancelled()) {
+                return;
+            }
+            try {
+                StorageRef file = downloadPage(page);
+                if (isCancelled()) return;
+                success.incrementAndGet();
+                lastError = null;
+                listener.onPageSuccess(page, total, file);
+                break;
+            } catch (Image509Exception e) {
+                lastError = e;
+                if (attempt < 2) {
+                    try {
+                        if (mCancelled.await(3L * (attempt + 1), TimeUnit.SECONDS)) return;
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        cancel();
+                        return;
+                    }
+                }
+            } catch (Throwable e) {
+                lastError = e;
+                break;
+            }
+        }
+        if (isCancelled()) return;
+        if (lastError != null) {
+            failed.incrementAndGet();
+            listener.onPageFailure(page, total, lastError);
+        }
+        persist();
+    }
+
+    boolean isCancelled() {
+        return mCancelled.getCount() == 0;
+    }
+
     public void cancel() {
-        mCancelled.set(true);
-        // Let tasks that were already submitted run their finally blocks so
-        // downloadAll's CountDownLatch always reaches zero. shutdownNow would
-        // discard queued tasks without counting them down and deadlock the
-        // engine worker after a pause.
-        mExecutor.shutdown();
+        synchronized (mExecutor) {
+            if (isCancelled()) return;
+            mCancelled.countDown();
+            // Accepted loops must run their finally blocks, including those not started yet.
+            mExecutor.shutdown();
+        }
     }
 
     private String ensurePToken(int index) throws ParseException {
@@ -445,7 +481,7 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     private void persistLocked() {
-        if (mSpiderInfo != null) {
+        if (!isCancelled() && mSpiderInfo != null) {
             mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen);
         }
     }
@@ -478,14 +514,6 @@ public final class SpiderQueen implements AutoCloseable {
 
     static String detectExtension(byte[] data) {
         return MimeTypes.extensionFromBytes(data);
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     public String getImageFilename(int index) {

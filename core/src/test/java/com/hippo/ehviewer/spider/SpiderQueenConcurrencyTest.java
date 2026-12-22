@@ -24,6 +24,31 @@ import static org.junit.Assert.assertTrue;
 
 public class SpiderQueenConcurrencyTest {
 
+    @Test(timeout = 5000)
+    public void cancellationBeforeSubmissionCannotBeReset() {
+        FakeFetcher fetcher = new FakeFetcher();
+        try (SpiderQueen queen = new SpiderQueen(new MemoryStorage(), info(10), fetcher, 2)) {
+            queen.cancel();
+            queen.downloadAll(new SpiderQueen.DownloadListener() {});
+            assertTrue(fetcher.pageCalls.isEmpty());
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void cancellingOnFirstPageDoesNotWaitForUnsubmittedPages() {
+        AtomicInteger started = new AtomicInteger();
+        try (SpiderQueen queen = new SpiderQueen(new MemoryStorage(), info(10000), new FakeFetcher(), 1)) {
+            queen.downloadAll(new SpiderQueen.DownloadListener() {
+                @Override
+                public void onPageStart(int index, int total) {
+                    started.incrementAndGet();
+                    queen.cancel();
+                }
+            });
+            assertEquals(1, started.get());
+        }
+    }
+
     @Test
     public void downloadsPagesConcurrently() {
         GalleryInfo info = info(6);

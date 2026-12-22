@@ -22,11 +22,12 @@
 |---|---:|---|
 | 已修复，保留回归 | 4 | B01–B04 |
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
-| 待修复或防御性加固 | 18 | B05、B06、B08–B10、第二轮其余 12 项及 F01 |
+| 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
+| 待修复或防御性加固 | 15 | B05、B06、B08–B10、第二轮其余 9 项及 F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前两批已完成，下一步处理第 3 批下载引擎并发安全。第 4 批依赖第 3 批的任务退出保证和第 2 批的替换恢复机制。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前三批已完成，下一步处理第 4 批安全重下与分辨率。第 4 批依赖第 3 批的任务退出保证和第 2 批的替换恢复机制。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -91,7 +92,7 @@ if (queen != null) {
 
 这段修改仅处理引用被清空的问题。线程池关闭后仍提交新页见 M02，重复入队见 M04。
 
-- [ ] **验收 H03**　在 `DownloadEngineTest` 中分别让暂停、退出与最后一页完成并发发生。两条路径都不能抛出空指针异常，暂停的任务可恢复，关闭后工作线程能退出。另跑删除任务的现有回归用例。
+- [x] **验收 H03**　在 `DownloadEngineTest` 中分别让暂停、退出与最后一页完成并发发生。两条路径都不能抛出空指针异常，暂停的任务可恢复，关闭后工作线程能退出。另跑删除任务的现有回归用例。
 ### M02 · P1　暂停下载时，`SpiderQueen` 仍可能向已关闭的线程池提交图片任务，导致提交被拒
 
 相关源码　[SpiderQueen.java](core/src/main/java/com/hippo/ehviewer/spider/SpiderQueen.java)、[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java)
@@ -102,7 +103,7 @@ if (queen != null) {
 
 **建议修复**　取消后禁止重新激活同一 Queen，处理提交过程中线程池关闭及未提交页计数。
 
-- [ ] **验收 M02**　分别在首次提交前、提交中、网络阻塞时取消，验证工作线程可退出，下一任务能开始，取消不会误报下载失败。
+- [x] **验收 M02**　分别在首次提交前、提交中、网络阻塞时取消，验证工作线程可退出，下一任务能开始，取消不会误报下载失败。
 
 ### M04 · P1　重复入队或暂停后恢复等待中的画廊，会让同一画廊在下载队列中占据多个位置
 
@@ -114,7 +115,7 @@ if (queen != null) {
 
 **建议修复**　同一 gid 最多一个等待项，暂停时移出队列，恢复和重复入队去重。为重下提供可等待的停止机制，等待期间不持有工作线程退出所需的锁。
 
-- [ ] **验收 M04**　阻塞 A，反复暂停、恢复、移动 B，验证 B 只执行一次、顺序正确，快速恢复不会被旧任务覆盖。
+- [x] **验收 M04**　阻塞 A，反复暂停、恢复、移动 B，验证 B 只执行一次、顺序正确，快速恢复不会被旧任务覆盖。
 
 回归入口为 `DownloadEngineTest`、`SpiderQueenConcurrencyTest`。保留 B02 的删除、同 gid 重建和旧线程迟到回写检查。
 
@@ -124,6 +125,15 @@ if (queen != null) {
 2. **H03** 在 `pause/close` 读取 queen 与 `runTask` 清空引用的交界处制造并发。同步方法只保护持同一锁的访问，`volatile` 两次读取可得不同值。验证退出后无空指针、无卡住的工作线程。
 3. **M02** 在创建 queen 后、首次提交前及已有部分页面提交后分别触发 `cancel`。检查 `shutdown` 后不再接受新工作，已接收页能执行 finally，未接收页不会被永久计入等待数。保留原有优雅关闭语义，直接改用 `shutdownNow` 会丢弃已排队页的倒计时。
 4. 快速暂停再恢复同一个 gid，直到旧请求退出前保持新任务可追踪。检查 `downloads`、等待队列和实际文件三者。供 B06 使用的停止信号需涵盖仍可能发布文件的页面线程，仅移除数据库行不够。
+
+### 第 3 批修复结果与第 4 批接入说明
+
+每轮下载使用独立的 `Attempt`，持有固定的 `SpiderQueen` 和独立的 HTTP 取消范围。暂停、删除、关闭都会取消本轮请求。队列操作、启动和回调更新共用引擎锁，旧任务退出后才启动下一轮。页面线程按需领取页码，取消后等待已启动的写入线程退出。
+
+- 在后台线程调用 `pauseAndAwait(gid, timeout, unit)`。返回 true 表示检查时该画廊已无活动任务或排队项。超时、被中断或仍有任务时不得替换文件。该方法不会锁定后续入队，第 4 批需在暂停到替换结束期间阻止同一 gid 重新启动。
+- `close()` 发起取消并保留可恢复的等待状态。需要确认引擎退出时，在后台线程调用 `awaitTermination(timeout, unit)`。
+
+新增 7 个测试，下载引擎和 SpiderQueen 用例连续 3 轮通过。全量通过 Core 81 项、Desktop 120 项。使用阻塞替身和 OkHttp 拦截器控制时序，未手动操作客户端或访问真实网站。
 
 ## 归档恢复、取消与解压
 
@@ -624,3 +634,6 @@ fun filterIdSurvivesReloadAndUpdate() {
 | M12 | 本轮工作区 | 按声明大小预检，写完才校验 | `boundedCopyRejectsUnknownAndExcessBytesBeforeWriting`、`understatedEntrySizeLeavesOriginal` 通过 | 保留 CRC、页数与原画廊回滚检查 |
 | L01 | 本轮工作区 | 反斜杠隐藏文件被计入页数 | `readerAndInstallerSkipHiddenEntriesWithEitherSeparator` 通过 | 读 ZIP 与安装均用原始名称，7z 共用过滤函数 |
 | L03 | 本轮工作区 | 任务缺少总大小时被读成 0 | `unknownTotalHasNoProgress` 和往返测试通过 | 缺失、显式 0 和已知大小均覆盖 |
+| H03 | 本轮工作区 | 暂停、退出与最后一页写入竞争 | `pauseAndCloseDrainFinalPageBeforeReportingStopped`、`closeAndRestartRestoresActiveBeforeReorderedQueueAndSkipsPaused` 通过 | 写入未退出时等待超时，关闭后可恢复队列 |
+| M02 | 本轮工作区 | 取消后仍提交页面，可能被线程池拒绝 | `cancellationBeforeSubmissionCannotBeReset`、`cancellingOnFirstPageDoesNotWaitForUnsubmittedPages`、`pauseCancelsActualOkHttpCallAndWaitsForExit` 通过 | 覆盖提交前、领取页面中和阻塞请求期间取消 |
+| M04 | 本轮工作区 | 重复入队，旧回调覆盖新状态 | `queueIsUniqueAcrossPauseResumeEnqueueAndRestore`、`rapidResumeDoesNotReviveCancelledAttempt` 通过 | 覆盖排序、重复恢复和连续 10 次暂停恢复 |

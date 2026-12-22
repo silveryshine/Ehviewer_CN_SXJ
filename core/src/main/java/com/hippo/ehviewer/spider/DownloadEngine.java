@@ -6,21 +6,19 @@ import com.hippo.ehviewer.client.EhUrl;
 import com.hippo.ehviewer.core.log.Logs;
 import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
-import com.hippo.ehviewer.core.repo.DownloadRepository;
 import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.dao.DownloadInfo;
 
-import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import okhttp3.OkHttpClient;
 
@@ -43,10 +41,12 @@ public final class DownloadEngine implements AutoCloseable {
     private final int mPageThreads;
     private final PageCacheReader mPageCacheReader;
 
-    private final ConcurrentHashMap<Long, Task> mTasks = new ConcurrentHashMap<>();
-    private final LinkedBlockingDeque<Long> mQueue = new LinkedBlockingDeque<>();
+    // All queue and attempt transitions are guarded by this engine's monitor.
+    private final Map<Long, Task> mTasks = new HashMap<>();
+    private final ArrayDeque<Long> mQueue = new ArrayDeque<>();
     private final ExecutorService mWorker;
-    private final AtomicBoolean mRunning = new AtomicBoolean(true);
+    private boolean mRunning = true;
+    private Attempt mActive;
 
     private volatile Listener mListener;
 
@@ -91,8 +91,10 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public synchronized DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage) {
+        if (!mRunning) throw new IllegalStateException("Download engine is closed");
         Task existing = mTasks.get(info.gid);
-        if (existing != null && existing.info.state == DownloadInfo.STATE_DOWNLOAD) {
+        if (existing != null && (existing.info.state == DownloadInfo.STATE_DOWNLOAD
+                || existing.info.state == DownloadInfo.STATE_WAIT)) {
             return existing.info;
         }
         DownloadInfo download = mRepositories.downloads().get(info.gid);
@@ -104,19 +106,11 @@ public final class DownloadEngine implements AutoCloseable {
         download.imageMode = originImage
                 ? DownloadInfo.IMAGE_MODE_ORIGIN
                 : DownloadInfo.IMAGE_MODE_NORMAL;
-        download.state = DownloadInfo.STATE_WAIT;
         download.time = System.currentTimeMillis();
-        download.finishTime = 0;
         download.finished = 0;
         download.downloaded = 0;
         download.remaining = download.total;
-        download.speed = 0;
-        download.queueOrder = mQueue.size();
-        mRepositories.downloads().upsert(download);
-
-        Task task = new Task(download, originImage);
-        mTasks.put(info.gid, task);
-        mQueue.offer(info.gid);
+        queue(new Task(download, originImage));
         notifyChanged();
         return download;
     }
@@ -145,6 +139,7 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public synchronized void resumePending() {
+        if (!mRunning) return;
         List<DownloadInfo> pending = new ArrayList<>();
         for (DownloadInfo info : mRepositories.downloads().getAll()) {
             if (info.state == DownloadInfo.STATE_WAIT || info.state == DownloadInfo.STATE_DOWNLOAD) {
@@ -154,14 +149,8 @@ public final class DownloadEngine implements AutoCloseable {
         pending.sort(Comparator
                 .comparingInt((DownloadInfo info) -> info.queueOrder)
                 .thenComparingLong(info -> info.time));
-        int order = 0;
         for (DownloadInfo info : pending) {
-            info.state = DownloadInfo.STATE_WAIT;
-            info.finishTime = 0;
-            info.queueOrder = order++;
-            mRepositories.downloads().upsert(info);
-            mTasks.put(info.gid, new Task(info, isOriginTask(info)));
-            mQueue.offer(info.gid);
+            if (!mTasks.containsKey(info.gid)) queue(new Task(info, isOriginTask(info)));
         }
         notifyChanged();
     }
@@ -225,178 +214,180 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public synchronized void pause(long gid) {
+        if (!mRunning) return;
         Task task = mTasks.get(gid);
-        if (task == null) {
-            return;
-        }
-        task.stop = true;
-        task.paused = true;
-        if (task.queen != null) {
-            task.queen.cancel();
-        }
+        if (task == null || (task.info.state != DownloadInfo.STATE_WAIT
+                && task.info.state != DownloadInfo.STATE_DOWNLOAD)) return;
+        mQueue.remove(gid);
+        if (mActive != null && mActive.task == task) mActive.cancel();
         task.info.state = DownloadInfo.STATE_PAUSED;
-        mRepositories.downloads().upsert(task.info);
+        task.info.speed = 0;
+        persist(task);
         notifyChanged();
     }
 
+    /**
+     * Pause and drain the current attempt, including page writers. Call off the UI
+     * and worker threads. A timeout or concurrent resume is not permission to replace files.
+     */
+    public boolean pauseAndAwait(long gid, long timeout, TimeUnit unit) throws InterruptedException {
+        Attempt active;
+        synchronized (this) {
+            pause(gid);
+            active = mActive;
+        }
+        if (active != null && active.task.info.gid == gid && !active.stopped.await(timeout, unit)) {
+            return false;
+        }
+        synchronized (this) {
+            return !mQueue.contains(gid) && (mActive == null || mActive.task.info.gid != gid);
+        }
+    }
+
     public synchronized void resume(long gid) {
+        if (!mRunning) return;
         Task task = mTasks.get(gid);
         if (task == null) {
             DownloadInfo info = mRepositories.downloads().get(gid);
-            if (info == null) {
-                return;
-            }
+            if (info == null) return;
             task = new Task(info, isOriginTask(info));
-            mTasks.put(gid, task);
+        } else if (task.info.state == DownloadInfo.STATE_WAIT || task.info.state == DownloadInfo.STATE_DOWNLOAD) {
+            return;
         }
-        task.stop = false;
-        task.paused = false;
-        task.info.state = DownloadInfo.STATE_WAIT;
-        task.info.finishTime = 0;
-        mRepositories.downloads().upsert(task.info);
-        mQueue.offer(gid);
+        queue(task);
         notifyChanged();
     }
 
     public synchronized void delete(long gid) {
-        Task task = mTasks.remove(gid);
-        if (task != null) {
-            task.stop = true;
-            SpiderQueen queen = task.queen;
-            if (queen != null) {
-                queen.cancel();
-            }
-        }
-        mQueue.removeIf(id -> id == gid);
+        mTasks.remove(gid);
+        if (mActive != null && mActive.task.info.gid == gid) mActive.cancel();
+        mQueue.remove(gid);
         mRepositories.downloads().delete(gid);
         notifyChanged();
     }
 
+    // Called under the engine monitor. Removing an entry can leave gaps in persisted
+    // queueOrder, so append after the actual tail, not at queue.size().
+    private void queue(Task task) {
+        DownloadInfo info = task.info;
+        info.state = DownloadInfo.STATE_WAIT;
+        info.finishTime = 0;
+        info.speed = 0;
+        info.queueOrder = mQueue.isEmpty() ? 0 : mTasks.get(mQueue.getLast()).info.queueOrder + 1;
+        mRepositories.downloads().upsert(info);
+        mTasks.put(info.gid, task);
+        mQueue.addLast(info.gid);
+        notifyAll();
+    }
+
     private void workerLoop() {
-        while (mRunning.get()) {
-            Long gid;
-            try {
-                gid = mQueue.poll(1, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            if (gid == null) {
-                continue;
-            }
-            Task task = startTask(gid);
-            if (task != null) {
-                runTask(task);
-            }
-        }
-    }
-
-    private synchronized Task startTask(long gid) {
-        Task task = mTasks.get(gid);
-        if (task == null || task.info.state != DownloadInfo.STATE_WAIT || task.stop) {
-            return null;
-        }
-        task.failed.set(0);
-        task.downloaded.set(0);
-        task.info.state = DownloadInfo.STATE_DOWNLOAD;
-        task.info.finished = 0;
-        task.info.downloaded = 0;
-        task.info.finishTime = 0;
-        task.info.total = Math.max(task.info.total, task.info.pages);
-        // Publish the worker before deletion can cancel this task.
-        task.queen = new SpiderQueen(
-                mStorage, task.info, mFetcher, mPageThreads, task.originImage, mPageCacheReader);
-        task.info.imageMode = task.originImage
-                ? DownloadInfo.IMAGE_MODE_ORIGIN
-                : DownloadInfo.IMAGE_MODE_NORMAL;
-        persist(task);
-        return task;
-    }
-
-    private void runTask(Task task) {
-        notifyChanged();
-        long start = System.currentTimeMillis();
-        try {
-            if (task.stop) return;
-            if (task.info.pages <= 0) {
-                int knownPages = task.queen.getPages();
-                if (knownPages > 0) {
-                    task.info.pages = knownPages;
-                    task.info.total = Math.max(task.info.total, knownPages);
-                } else {
+        while (true) {
+            Attempt attempt;
+            synchronized (this) {
+                while (mRunning && mQueue.isEmpty()) {
                     try {
-                        GalleryDetail detail = mFetcher.fetchDetail(
-                                EhUrl.getGalleryDetailUrl(task.info.gid, task.info.token));
-                        if (detail != null && detail.pages > 0) {
-                            task.info.pages = detail.pages;
-                            task.info.total = Math.max(task.info.total, detail.pages);
-                            task.queen.setDetail(detail);
-                            persist(task);
-                            notifyChanged();
-                        }
-                    } catch (Throwable e) {
-                        Logs.w(TAG, "Can't fetch gallery detail for page count: " + task.info.gid, e);
+                        wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
                     }
                 }
+                if (!mRunning) return;
+                // Dequeue, publish the attempt and change state atomically with respect to reorder/pause.
+                Task task = mTasks.get(mQueue.removeFirst());
+                if (task == null || task.info.state != DownloadInfo.STATE_WAIT) continue;
+                DownloadInfo info = task.info;
+                info.state = DownloadInfo.STATE_DOWNLOAD;
+                info.imageMode = task.originImage ? DownloadInfo.IMAGE_MODE_ORIGIN : DownloadInfo.IMAGE_MODE_NORMAL;
+                info.queueOrder = -1;
+                info.finished = 0;
+                info.downloaded = 0;
+                info.total = Math.max(info.total, info.pages);
+                attempt = new Attempt(task);
+                mActive = attempt;
             }
-            if (task.stop) return;
-            task.queen.downloadAll(new SpiderQueen.DownloadListener() {
+            runTask(attempt);
+        }
+    }
+
+    private boolean isCurrent(Attempt attempt) {
+        return mRunning && mActive == attempt && !attempt.queen.isCancelled()
+                && mTasks.get(attempt.task.info.gid) == attempt.task;
+    }
+
+    private void runTask(Attempt attempt) {
+        Task task = attempt.task;
+        DownloadInfo info = task.info;
+        SpiderQueen queen = attempt.queen;
+        long start = System.currentTimeMillis();
+        boolean completed = false;
+        try {
+            synchronized (this) {
+                if (!isCurrent(attempt)) return;
+                persist(task);
+            }
+            notifyChanged();
+            if (queen.isCancelled()) return;
+            if (info.pages <= 0) {
+                int pages = queen.getPages();
+                if (pages <= 0 && !queen.isCancelled()) {
+                    GalleryDetail detail = attempt.fetcher.fetchDetail(EhUrl.getGalleryDetailUrl(info.gid, info.token));
+                    if (queen.isCancelled()) return;
+                    if (detail != null && detail.pages > 0) {
+                        pages = detail.pages;
+                        queen.setDetail(detail);
+                    }
+                }
+                if (pages > 0) {
+                    synchronized (this) {
+                        if (!isCurrent(attempt)) return;
+                        info.pages = pages;
+                        info.total = Math.max(info.total, pages);
+                        persist(task);
+                    }
+                    notifyChanged();
+                }
+            }
+            if (queen.isCancelled()) return;
+            queen.downloadAll(new SpiderQueen.DownloadListener() {
                 @Override
                 public void onPageSuccess(int index, int total, StorageRef file) {
-                    task.info.total = total;
-                    task.info.downloaded = task.downloaded.incrementAndGet();
-                    task.info.finished = task.info.downloaded;
-                    task.info.remaining = Math.max(0, total - task.info.downloaded);
-                    task.info.speed = speed(task.info.downloaded, start);
-                    persistThrottled(task);
+                    synchronized (DownloadEngine.this) {
+                        if (!isCurrent(attempt)) return;
+                        info.total = total;
+                        info.finished = ++info.downloaded;
+                        info.remaining = Math.max(0, total - info.downloaded);
+                        info.speed = speed(info.downloaded, start);
+                        persistThrottled(task);
+                    }
                     notifyChanged();
                 }
 
                 @Override
                 public void onPageFailure(int index, int total, Throwable error) {
-                    task.failed.incrementAndGet();
                     Logs.w(TAG, "Page failed: " + index, error);
                 }
-
-                @Override
-                public void onFinished(int success, int failedCount) {
-                    task.info.downloaded = success;
-                    task.info.finished = success;
-                    task.info.remaining = Math.max(0, task.info.total - success);
-                }
             });
-            if (task.stop) {
-                task.info.state = task.paused
-                        ? DownloadInfo.STATE_PAUSED
-                        : DownloadInfo.STATE_WAIT;
-            } else if (task.info.pages <= 0 && task.downloaded.get() == 0) {
-                task.info.state = DownloadInfo.STATE_FAILED;
-            } else if (task.failed.get() > 0) {
-                task.info.state = DownloadInfo.STATE_FAILED;
-            } else if (task.info.pages > 0 && task.downloaded.get() < task.info.pages) {
-                // The task was resumed while the previous pause was still
-                // unwinding. Its new queue entry will run it again.
-                task.info.state = DownloadInfo.STATE_WAIT;
-            } else {
-                task.info.state = DownloadInfo.STATE_FINISH;
-                task.info.finishTime = System.currentTimeMillis();
-                task.info.remaining = 0;
-                task.info.speed = 0;
-            }
+            completed = true;
         } catch (Throwable e) {
-            Logs.e(TAG, "Download failed: " + task.info.gid, e);
-            task.info.finishTime = 0;
-            if (task.paused) {
-                task.info.state = DownloadInfo.STATE_PAUSED;
-            } else if (task.stop) {
-                task.info.state = DownloadInfo.STATE_WAIT;
-            } else {
-                task.info.state = DownloadInfo.STATE_FAILED;
-            }
+            if (!queen.isCancelled()) Logs.e(TAG, "Download failed: " + info.gid, e);
         } finally {
-            task.queen.close();
-            task.queen = null;
-            persist(task);
+            synchronized (this) {
+                try {
+                    if (isCurrent(attempt)) {
+                        boolean success = completed && info.pages > 0 && info.downloaded == info.pages;
+                        info.state = success ? DownloadInfo.STATE_FINISH : DownloadInfo.STATE_FAILED;
+                        info.finishTime = success ? System.currentTimeMillis() : 0;
+                        info.remaining = Math.max(0, info.total - info.downloaded);
+                        info.speed = 0;
+                        persist(task);
+                    }
+                } finally {
+                    attempt.cancel();
+                    mActive = null;
+                    attempt.stopped.countDown();
+                }
+            }
             notifyChanged();
         }
     }
@@ -460,30 +451,53 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     @Override
-    public void close() {
-        mRunning.set(false);
-        mWorker.shutdownNow();
-        for (Task task : mTasks.values()) {
-            task.stop = true;
-            if (!task.paused && task.info.state == DownloadInfo.STATE_DOWNLOAD) {
+    public synchronized void close() {
+        if (!mRunning) return;
+        mRunning = false;
+        mListener = null;
+        mQueue.clear();
+        notifyAll();
+        mWorker.shutdown();
+        if (mActive != null) {
+            mActive.cancel();
+            Task task = mActive.task;
+            if (task.info.state == DownloadInfo.STATE_DOWNLOAD && mTasks.get(task.info.gid) == task) {
                 task.info.state = DownloadInfo.STATE_WAIT;
-            }
-            if (task.queen != null) {
-                task.queen.cancel();
+                task.info.speed = 0;
+                persist(task);
             }
         }
-        mQueue.clear();
+    }
+
+    public boolean awaitTermination(long timeout, TimeUnit unit) throws InterruptedException {
+        return mWorker.awaitTermination(timeout, unit);
+    }
+
+    /** A resume creates a new attempt. The previous attempt's cancellation cannot be reset. */
+    private final class Attempt {
+        final Task task;
+        final ScopedHttpCalls calls;
+        final PageFetcher fetcher;
+        final SpiderQueen queen;
+        final CountDownLatch stopped = new CountDownLatch(1);
+
+        Attempt(Task task) {
+            this.task = task;
+            calls = mFetcher instanceof OkHttpPageFetcher http ? http.newCallScope() : null;
+            fetcher = calls == null ? mFetcher : new OkHttpPageFetcher(calls.getClient());
+            queen = new SpiderQueen(mStorage, task.info, fetcher, mPageThreads, task.originImage, mPageCacheReader);
+        }
+
+        void cancel() {
+            queen.cancel();
+            if (calls != null) calls.close();
+        }
     }
 
     private static final class Task {
         final DownloadInfo info;
         final boolean originImage;
-        final AtomicInteger downloaded = new AtomicInteger();
-        final AtomicInteger failed = new AtomicInteger();
-        volatile SpiderQueen queen;
-        volatile boolean stop;
-        volatile boolean paused;
-        volatile long lastPersist;
+        long lastPersist;
 
         Task(DownloadInfo info, boolean originImage) {
             this.info = info;
