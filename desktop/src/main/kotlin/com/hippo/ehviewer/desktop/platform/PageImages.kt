@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.desktop.platform
 
+import com.hippo.ehviewer.core.platform.StorageRef
 import org.jetbrains.skia.Image
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -61,14 +62,14 @@ internal object PageImages {
         }
     }
 
-    fun publish(path: Path, bytes: ByteArray, cancelled: BooleanSupplier) {
+    fun publish(path: Path, bytes: ByteArray, cancelled: BooleanSupplier, commit: StorageRef.ImageCommit) {
         if (!validDownload(bytes)) throw IOException("图片损坏或下载不完整：${path.fileName}")
         val temp = Files.createTempFile(path.parent, ".${path.fileName}-", ".part")
         try {
             Files.write(temp, bytes)
             if (Files.size(temp) != bytes.size.toLong()) throw IOException("图片写入不完整：$path")
             if (cancelled.asBoolean) throw IOException("下载已取消")
-            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+            commit.publish { Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING) }
         } finally {
             Files.deleteIfExists(temp)
         }

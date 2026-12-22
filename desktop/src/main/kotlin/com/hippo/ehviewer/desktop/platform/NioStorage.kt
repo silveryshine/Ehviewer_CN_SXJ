@@ -36,8 +36,8 @@ class NioStorageRef(val path: Path) : StorageRef {
 
     override fun isCompleteImage(): Boolean = PageImages.complete(path)
 
-    override fun writeImageAtomically(data: ByteArray, cancelled: BooleanSupplier) =
-        PageImages.publish(path, data, cancelled)
+    override fun writeImageAtomically(data: ByteArray, cancelled: BooleanSupplier, commit: StorageRef.ImageCommit) =
+        PageImages.publish(path, data, cancelled, commit)
 
     override fun openOutputStream(): OutputStream {
         path.parent?.let { Files.createDirectories(it) }

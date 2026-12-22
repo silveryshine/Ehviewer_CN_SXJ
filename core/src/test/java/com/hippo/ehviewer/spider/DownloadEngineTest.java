@@ -803,11 +803,14 @@ public class DownloadEngineTest {
         }
 
         @Override
-        public void writeImageAtomically(byte[] bytes, java.util.function.BooleanSupplier cancelled) {
+        public void writeImageAtomically(byte[] bytes, java.util.function.BooleanSupplier cancelled,
+                                         ImageCommit commit) throws java.io.IOException {
             beforePublish.run();
             if (!cancelled.getAsBoolean()) {
-                data = bytes.clone();
-                exists = true;
+                commit.publish(() -> {
+                    data = bytes.clone();
+                    exists = true;
+                });
             }
         }
 

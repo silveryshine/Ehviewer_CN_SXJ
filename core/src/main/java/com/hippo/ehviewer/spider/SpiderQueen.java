@@ -47,6 +47,11 @@ public final class SpiderQueen implements AutoCloseable {
         default void onPageStart(int index, int total) {
         }
 
+        default void publishPage(int index, boolean origin, StorageRef.ImageMove move) throws IOException {
+            move.run();
+            onPagePublished(index, origin);
+        }
+
         default void onPagePublished(int index, boolean origin) {
         }
 
@@ -171,8 +176,10 @@ public final class SpiderQueen implements AutoCloseable {
             throw new IOException("Download directory is null");
         }
         StorageRef file = dir.child(SpiderDen.generateImageFilename(index, extension));
-        file.writeImageAtomically(data, this::isCancelled);
-        if (listener != null) listener.onPagePublished(index, page.origin());
+        file.writeImageAtomically(data, this::isCancelled, move -> {
+            if (listener == null) move.run();
+            else listener.publishPage(index, page.origin(), move);
+        });
         return file;
     }
 

@@ -30,7 +30,20 @@ public interface StorageRef {
     boolean isCompleteImage();
 
     /** Validate and publish a page without exposing partial writes under its final name. */
-    void writeImageAtomically(byte[] data, BooleanSupplier cancelled) throws IOException;
+    default void writeImageAtomically(byte[] data, BooleanSupplier cancelled) throws IOException {
+        writeImageAtomically(data, cancelled, ImageMove::run);
+    }
+
+    interface ImageMove {
+        void run() throws IOException;
+    }
+
+    interface ImageCommit {
+        void publish(ImageMove move) throws IOException;
+    }
+
+    /** Prepare outside the guard, then synchronously commit only the final rename. */
+    void writeImageAtomically(byte[] data, BooleanSupplier cancelled, ImageCommit commit) throws IOException;
 
     boolean delete();
 }

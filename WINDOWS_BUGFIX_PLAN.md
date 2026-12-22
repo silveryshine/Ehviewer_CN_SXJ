@@ -12,7 +12,7 @@
 | H | High | H01–H06 | 第二轮 Gemini 审查原列为高危的问题 |
 | M | Medium | M01–M12 | 第二轮 Gemini 审查原列为中危的问题 |
 | L | Low | L01–L06 | 第二轮 Gemini 审查原列为低危的问题 |
-| F | Follow-up | F01 | 初次修复后复查发现的补充问题 |
+| F | Follow-up | F01–F02 | 初次修复后复查发现的补充问题 |
 
 **当前修复顺序看 P0–P3 和任务依赖**，P0 优先级最高。例如 `M09 · P0` 表示第二轮原列中危的第 9 项。复测确认文件优先导入会产生重复记录，因此本计划将它提升到 P0，实施前先修 H01 和 L04。
 
@@ -24,7 +24,7 @@
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
 | 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
 | 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
-| 待修复或防御性加固 | 13 | B05、B08、B09、第二轮其余 9 项及 F01 |
+| 待修复或防御性加固 | 14 | B05、B08、B09、第二轮其余 9 项及 F01、F02 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
@@ -36,7 +36,7 @@
 | 2 | 归档任务可靠性 | H04、M07、B07、L03、M12、L01 |
 | 3 | 下载引擎并发安全 | H03、M02、M04 |
 | 4 | 安全重下与分辨率 | B06、B10 |
-| 5 | 配置与数据目录安全 | M06（设置）、H06、B05 |
+| 5 | 配置与数据目录安全 | M06（设置）、H06、F02、B05 |
 | 6 | 图片下载与 Spider 元数据 | M06（画廊元数据）、H02、M05、M03 |
 | 7 | 本地库与界面状态 | L05、B08、B09 |
 | 8 | 缩略图性能优化 | M01 |
@@ -414,7 +414,25 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 新增 14 个测试。Core 81 项和 Desktop 134 项全部通过。使用真实 SQLite、Windows 文件占用和独立 JVM 强杀验证，网络与磁盘写满使用替身或故障注入，未手动操作客户端或连接真实站点。
 
+### B10 补充修复 · 补全页发布与暂停、删除、重新入队并发
+
+修复前，普通图已经移入正式目录，若此时删除任务或暂停后重新入队，迟到的档位回调会因旧任务失效而被丢弃。本地库仍显示全本原图，下一轮又会跳过已经写好的页面。只给事后回调增加 `isCurrent` 检查还会漏记暂停前已发布的页面。
+
+`PageImages.publish` 在锁外解码、校验并写入临时文件。`DownloadEngine` 在同一把引擎锁内检查 `isCurrent(attempt)`、移动文件并更新档位。取消先执行则放弃临时页，移动先执行则在允许暂停、删除或重新入队前记下实际档位。重下仍在整本替换提交时更新档位。此锁只协调进程内并发，不提供普通补全页与数据库之间的崩溃恢复。
+
+- [x] **补充验收 B10**　`RedownloadTest` 新增 4 项，覆盖最后一次取消检查后、移动前暂停，以及移动后暂停、删除、重新入队。删除和重新入队在修复前均复现档位错误。补充后 Core 81 项、Desktop 138 项全部通过。
+
 ## 数据目录与持久化
+
+### F02 · P1　设置页切换下载目录后，已创建的下载引擎仍会向旧目录写入，安全重下可能替换旧画廊
+
+相关源码　[SettingsPane.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/SettingsPane.kt)、[DesktopPlatform.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/DesktopPlatform.kt)、[DesktopDownloads.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/DesktopDownloads.kt)、[DownloadEngine.java](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java)、[ArchiveInstaller.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveInstaller.kt)
+
+**代码位置与原因**　`DesktopDownloads.get()` 创建进程级引擎，`mStorage` 和 `pageReplacement(root, repos)` 分别保存创建时的 Storage 和根路径。设置页调用 `updateDownloadDirectory()` 会替换平台的 Storage。读取器和本地库随后使用新目录，但原引擎的目标和校验根仍同时指向旧目录，校验可能通过。仅动态更新校验根又会使新根和旧目标不匹配。H06 处理配置持久化，F02 处理同一进程的实际读写。
+
+**建议修复**　普通下载、补全、重下和 Spider 元数据在每轮任务中使用同一份目录配置。切换与入队、恢复互斥，等待中、运行中、旧写入未退出或替换尚未恢复时阻止切换并说明原因。明确暂停任务的恢复规则，切换成功后刷新目录扫描与分辨率缓存。保留目录边界和链接检查。
+
+- [ ] **验收 F02**　先在目录 A 初始化引擎，再通过设置切换到 B，保持进程运行。验证普通下载、补全、两个重下入口及阅读、扫描均使用 B，A 中同 gid 的文件逐字节不变。覆盖切换与旧写入、暂停恢复及入队并发，重启后仍使用 B。
 
 ### B05 · P1　迁移数据目录中断后重试，客户端会把半成品当成完整库，漏掉 Cookie、设置或标签
 
@@ -482,6 +500,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 | 编号 | 最小操作序列 | 易漏边界 |
 |---|---|---|
+| F02 | A、B 各放同 gid 不同内容的样本，在 A 创建引擎后切到 B，复用运行中的下载服务 | 同时核对两边的文件及元数据。只断言重下没有抛异常会漏掉误写 A 的情况 |
 | B05 | 在临时源目录准备库、Cookie、设置、标签。让 `backupTo` 成功后在复制 Cookie 时失败，修复故障再向同一目标迁移 | 基线只判断 `ehviewer.db` 存在，第二次直接复用半成品。校验目录指针只在完整成功后更新。无迁移标记的已有库不得按半成品删除。暂停下载与 `pendingInstall()` 是两种状态 |
 | H06 | 调用三参数 `switchDesktopDataDirectory`，target 为当前目录，下载路径 A 改 B。用运行中的 `settings()` 写入无关设置，再重新打开文件 | 仅检查刚修改后的磁盘值会漏报。直接调用 `updateDownloadDirectory` 还会立即换掉 storage，需核对运行任务行为 |
 | M06 | 使用有效旧文件，分别在写入、关闭、替换阶段注入异常，再重开解析 | `SpiderInfo.write(OutputStream)` 内部捕获 IOException，外层必须能知道写入失败。空 token 应在打开输出流前处理 |

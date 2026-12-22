@@ -2,6 +2,9 @@ package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.client.parser.GalleryPageParser
 import com.hippo.ehviewer.core.repo.CoreRepositories
+import com.hippo.ehviewer.core.platform.Storage
+import com.hippo.ehviewer.core.platform.StorageRef
+import java.util.function.BooleanSupplier
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.DownloadInfo.*
 import com.hippo.ehviewer.dao.LibraryItem
@@ -151,6 +154,75 @@ class RedownloadTest {
         engine.resume(42)
         awaitState(STATE_FINISH)
         verify(IMAGE_MODE_NORMAL, fresh)
+    }
+
+    // Stop after NIO's cancellation check, on either side of the guarded rename.
+    private fun interruptPublication(beforeMove: Boolean = false, action: () -> Unit) {
+        engine.close()
+        assertTrue(engine.awaitTermination(5, TimeUnit.SECONDS))
+        Files.delete(page(1))
+        val stopped = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        class ObservedRef(val ref: StorageRef) : StorageRef by ref {
+            override fun child(name: String): StorageRef = ObservedRef(ref.child(name))
+            override fun writeImageAtomically(data: ByteArray, cancelled: BooleanSupplier, commit: StorageRef.ImageCommit) {
+                ref.writeImageAtomically(data, cancelled) { move ->
+                    if (!beforeMove) commit.publish(move)
+                    stopped.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    if (beforeMove) commit.publish(move)
+                }
+            }
+        }
+        val nio = NioStorage(root)
+        val storage = object : Storage by nio {
+            override fun downloadDir(): StorageRef = ObservedRef(nio.downloadDir())
+            override fun ensureDirectory(dir: StorageRef) = nio.ensureDirectory((dir as ObservedRef).ref)
+        }
+        engine = DownloadEngine(storage, repos, fetcher, 1)
+        engine.enqueue(item, null, false)
+        try {
+            assertTrue(stopped.await(5, TimeUnit.SECONDS))
+            if (beforeMove) assertFalse(Files.exists(page(1)))
+            else assertArrayEquals(fresh, Files.readAllBytes(page(1)))
+            action()
+        } finally { release.countDown() }
+    }
+
+    @Test fun pauseAfterLastCancellationCheckPreventsRenameAndModeChange() {
+        interruptPublication(beforeMove = true) { engine.pause(42) }
+        assertTrue(engine.pauseAndAwait(42, 5, TimeUnit.SECONDS))
+        assertFalse(Files.exists(page(1)))
+        assertEquals(IMAGE_MODE_ORIGIN, repos.downloads().get(42)!!.imageMode)
+        assertEquals(IMAGE_MODE_ORIGIN, repos.library().get(42)!!.imageMode)
+    }
+
+    @Test fun pauseAfterPublicationKeepsMixedMode() {
+        interruptPublication { engine.pause(42) }
+        assertTrue(engine.pauseAndAwait(42, 5, TimeUnit.SECONDS))
+        assertEquals(STATE_PAUSED, repos.downloads().get(42)!!.state)
+        assertEquals(IMAGE_MODE_MIXED, repos.downloads().get(42)!!.imageMode)
+        assertEquals(IMAGE_MODE_MIXED, repos.library().get(42)!!.imageMode)
+    }
+
+    @Test fun requeueAfterPublicationInheritsMixedModeWithoutOldProgress() {
+        interruptPublication {
+            engine.pause(42)
+            engine.enqueue(item, "replacement", true)
+        }
+        val done = awaitState(STATE_FINISH)
+        assertEquals("replacement", done.label)
+        assertEquals(IMAGE_MODE_ORIGIN, done.requestedImageMode)
+        assertEquals(IMAGE_MODE_MIXED, done.imageMode)
+        assertEquals(IMAGE_MODE_MIXED, repos.library().get(42)!!.imageMode)
+        assertEquals(listOf("normal"), requests)
+    }
+
+    @Test fun deleteAfterPublicationKeepsLibraryModeWithoutRevivingTask() {
+        interruptPublication { engine.delete(42) }
+        assertTrue(engine.pauseAndAwait(42, 5, TimeUnit.SECONDS))
+        assertNull(repos.downloads().get(42))
+        assertEquals(IMAGE_MODE_MIXED, repos.library().get(42)!!.imageMode)
     }
 
     @Test fun lateWriterDrainsBeforeQueuedReplacementStarts() {

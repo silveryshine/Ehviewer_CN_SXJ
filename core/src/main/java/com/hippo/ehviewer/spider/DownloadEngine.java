@@ -12,6 +12,7 @@ import com.hippo.ehviewer.dao.LibraryItem;
 import java.util.function.Consumer;
 import java.util.concurrent.CancellationException;
 
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -393,8 +394,17 @@ public final class DownloadEngine implements AutoCloseable {
             if (queen.isCancelled()) return;
             SpiderQueen.DownloadListener listener = new SpiderQueen.DownloadListener() {
                 @Override
-                public void onPagePublished(int index, boolean origin) {
-                    recordPublishedMode(attempt, origin);
+                public void publishPage(int index, boolean origin, StorageRef.ImageMove move) throws IOException {
+                    if (info.replacePages) {
+                        // Staged files become visible only through commitReplacement.
+                        move.run();
+                        return;
+                    }
+                    synchronized (DownloadEngine.this) {
+                        if (!isCurrent(attempt)) throw new CancellationException();
+                        move.run();
+                        recordPublishedMode(attempt, origin);
+                    }
                 }
 
                 @Override
@@ -459,11 +469,10 @@ public final class DownloadEngine implements AutoCloseable {
         }
     }
 
-    // Called only for newly published files, never for skipped pages or staged replacements.
-    private synchronized void recordPublishedMode(Attempt attempt, boolean origin) {
+    // The engine lock spans the rename and mode update so pause/delete cannot split them.
+    private void recordPublishedMode(Attempt attempt, boolean origin) {
         Task task = attempt.task;
         DownloadInfo info = task.info;
-        if (info.replacePages || mTasks.get(info.gid) != task) return;
         int mode = origin ? DownloadInfo.IMAGE_MODE_ORIGIN : DownloadInfo.IMAGE_MODE_NORMAL;
         if (attempt.hasPages && info.imageMode != mode) mode = DownloadInfo.IMAGE_MODE_MIXED;
         attempt.hasPages = true;
