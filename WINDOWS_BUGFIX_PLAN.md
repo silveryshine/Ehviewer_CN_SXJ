@@ -20,12 +20,12 @@
 | 状态 | 数量 | 范围 |
 |---|---:|---|
 | 已修复，保留回归 | 4 | B01–B04 |
-| 本轮已修复，保留回归 | 5 | H01、L04、M09、H05、M08 |
-| 待修复或防御性加固 | 23 | B05–B10 及第二轮其余 17 项 |
+| 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
+| 待修复或防御性加固 | 17 | B05、B06、B08–B10 及第二轮其余 12 项 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 第一轮实施已完成数据库一致性与导入导出五项（下文第 3 批中的 H01、L04、M09、H05、M08）。下一步处理第 2 批的 H04。完成第 1 批的任务退出保证后，复用第 2 批的替换恢复机制处理第 4 批。其余条目按优先级推进。P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心操作，P2 为边界可靠性，P3 为低概率加固。每项验收通过并记录提交或工作区状态后才勾选。
+**执行顺序** 已完成数据库一致性与导入导出五项及归档可靠性六项。下一步处理下载引擎并发问题 H03、M02、M04（下文第 1 批）。完成任务退出保证后，复用第 2 批的替换恢复机制处理第 4 批。其余条目按优先级推进。P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心操作，P2 为边界可靠性，P3 为低概率加固。每项验收通过并记录提交或工作区状态后才勾选。
 
 ## 接手指南
 
@@ -114,6 +114,8 @@ if (queen != null) {
 
 定位于 `Main.kt`、`archive/ArchiveRecovery.kt`、`ArchiveTask.kt`、`ArchiveInstaller.kt` 和 `MainViewModel.kt` 的归档流程。
 
+**修复后入口**　[ArchiveTaskController.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTaskController.kt) 管理暂停、取消、恢复和每轮写入资格。[ArchiveTaskStore.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTaskStore.kt) 统一处理持久化、路径校验、隔离和清理。以下原因描述对应修复前的基线。
+
 
 ### H04 · P0　归档图片已安装，但损坏的 `archive_task.json` 会让客户端重启后反复要求重试或退出
 
@@ -125,7 +127,7 @@ if (queen != null) {
 
 **建议修复**　在 COMMITTED 阶段分开处理关键恢复与辅助任务文件。隔离损坏 JSON，规范化路径，跳过不可信 ZIP，记录原因。保留旧页救援和关键清理失败时的恢复记录。
 
-- [ ] **验收 H04**　构造坏 JSON、非法路径、不同任务 ID、带相对段的配置目录，验证可安全结束的事务清零，重启可进主界面，其他任务及目录外文件不变。
+- [x] **验收 H04**　构造坏 JSON、非法路径、不同任务 ID、带相对段的配置目录，验证可安全结束的事务清零，重启可进主界面，其他任务及目录外文件不变。
 
 ### B07 · P1　用户取消归档下载后，后台协程可能把同一任务重新保存为暂停，重启后任务再次出现
 
@@ -137,7 +139,7 @@ if (queen != null) {
 
 **建议修复**　以任务 ID 和统一控制状态区分暂停、取消与已提交，界面副本只负责展示。
 
-- [ ] **验收 B07**　进度刷新后取消并重启，旧任务不得复活，未提交的临时文件按所有权清理。暂停后重启仍可续传，替换中断沿用事务恢复。
+- [x] **验收 B07**　进度刷新后取消并重启，旧任务不得复活，未提交的临时文件按所有权清理。暂停后重启仍可续传，替换中断沿用事务恢复。
 
 ### M07 · P1　归档进度与暂停、取消操作并发写入同一个临时文件，可能丢失或覆盖最新任务状态
 
@@ -149,7 +151,7 @@ if (queen != null) {
 
 **建议修复**　与 B07 共用状态管理，串行保存和清除，拒绝过期快照。使用同目录唯一临时文件，处理不支持原子移动的文件系统，记录写入失败。
 
-- [ ] **验收 M07**　交错执行进度保存、取消、开启新任务，验证旧写入不能复活任务或覆盖新任务，失败后仍可读取上次有效记录。
+- [x] **验收 M07**　交错执行进度保存、取消、开启新任务，验证旧写入不能复活任务或覆盖新任务，失败后仍可读取上次有效记录。
 
 ### M12 · P2　ZIP 图片实际解压大小超过声明值时，归档安装器可能写满磁盘后才报错
 
@@ -161,7 +163,7 @@ if (queen != null) {
 
 **建议修复**　拒绝负大小，保留总量溢出及空间检查，每次写入前限制累计字节，保留 CRC 和图片校验。
 
-- [ ] **验收 M12**　异常条目应在超限写入前终止，旧画廊完整。
+- [x] **验收 M12**　异常条目应在超限写入前终止，旧画廊完整。
 
 ### L01 · P2　阅读 ZIP 或 7z 时，使用反斜杠分隔路径的隐藏图片可能被当作正文页
 
@@ -173,7 +175,7 @@ if (queen != null) {
 
 **建议修复**　与 `ArchiveHandle.kt` 统一图片筛选，仅在判断时规范化分隔符，读取使用原始名称。
 
-- [ ] **验收 L01**　验证两种分隔符下的 __MACOSX、隐藏文件均被过滤，正常嵌套图片可读。
+- [x] **验收 L01**　验证两种分隔符下的 __MACOSX、隐藏文件均被过滤，正常嵌套图片可读。
 
 ### L03 · P3　恢复缺少 `totalBytes` 的旧归档任务时，未知大小被读为 0 字节
 
@@ -185,7 +187,7 @@ if (queen != null) {
 
 **建议修复**　`ArchiveTaskCodec.fromJson()` 对缺失字段使用模型的默认值。
 
-- [ ] **验收 L03**　旧 JSON 缺少 `totalBytes` 时读为 -1，显式 0 和正值保持原值，未知大小不显示虚假进度。
+- [x] **验收 L03**　旧 JSON 缺少 `totalBytes` 时读为 -1，显式 0 和正值保持原值，未知大小不显示虚假进度。
 
 回归入口为 `ArchiveRecoveryTest`、`ArchiveInstallerTest`、`ArchiveTaskTest`。覆盖替换前、替换中、提交后强制终止及重复恢复。不得放宽 B01 的八位页名限制。
 
@@ -554,7 +556,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 # H01、L04、M09、H05、M08、L05
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
 # H04、B07、M07、M12、L01、L03
-.\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTaskTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTask*Test" --configure-on-demand
 # H03、M02、M04、M03、H02、M05 和重下相关的核心回归
 .\gradlew.bat :core:test --tests "*DownloadEngineTest" --tests "*SpiderQueen*Test" --tests "*SpiderInfoTest" --tests "*SpiderDenTest" --configure-on-demand
 # 目录切换、阅读缓存及阅读会话回归
@@ -571,8 +573,14 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 | 编号 | 修复提交或工作区状态 | 基线失败表现 | 回归用例及结果 | Windows 实测与剩余风险 |
 |---|---|---|---|---|
-| H01 | 本轮工作区 | 重查 ID 为空 | `sqlIdsSurviveReloadAndOverrideStaleJson` 通过 | 兼容缺失或错误的 JSON ID，保留存量重复行 |
-| L04 | 本轮工作区 | 不同条件被合并 | `quickSearchRatingAndBothPageBoundsDistinguishSearches` 通过 | 两种导入策略均覆盖 |
-| M09 | 本轮工作区 | 文件优先反复插入 | `repeatedImportsRespectPolicyAndPreserveIds` 通过 | 验证重复导入及源文件内部同键记录 |
-| H05 | 本轮工作区 | 多页主键冲突、失败后旧文件被替换 | `AndroidDbExporterTest` 全部通过 | Windows 目标被占用时旧内容不变，解锁后可重试。每个 gid 导出最新书签，同时间取较大页码。文件系统不支持原子替换时导出失败并保留旧文件 |
-| M08 | 本轮工作区 | 内层提前提交 | `rejectsNestedTransactionBeforeItCanCommitOuterChanges` 通过 | 拒绝嵌套，外层回滚后可继续写入。未模拟底层连接回滚失败 |
+| H01 | `c826ca39` | 重查 ID 为空 | `sqlIdsSurviveReloadAndOverrideStaleJson` 通过 | 兼容缺失或错误的 JSON ID，保留存量重复行 |
+| L04 | `c826ca39` | 不同条件被合并 | `quickSearchRatingAndBothPageBoundsDistinguishSearches` 通过 | 两种导入策略均覆盖 |
+| M09 | `c826ca39` | 文件优先反复插入 | `repeatedImportsRespectPolicyAndPreserveIds` 通过 | 验证重复导入及源文件内部同键记录 |
+| H05 | `c826ca39` | 多页主键冲突、失败后旧文件被替换 | `AndroidDbExporterTest` 全部通过 | Windows 目标被占用时旧内容不变，解锁后可重试。每个 gid 导出最新书签，同时间取较大页码。文件系统不支持原子替换时导出失败并保留旧文件 |
+| M08 | `c826ca39` | 内层提前提交 | `rejectsNestedTransactionBeforeItCanCommitOuterChanges` 通过 | 拒绝嵌套，外层回滚后可继续写入。未模拟底层连接回滚失败 |
+| H04 | 本轮工作区 | 坏 JSON、非法路径阻塞恢复 | `ArchiveRecoveryTest` 连续恢复及目录边界用例通过 | 已提交页保留，坏任务隔离，不猜测孤立 ZIP 归属。真实读取故障保留事务 |
+| B07 | 本轮工作区 | 界面取消后工作协程保存暂停状态 | `ArchiveTaskControllerTest` 取消、快速恢复、重启及提交竞态通过 | 用阻塞替身控制时序，未走真实网站 |
+| M07 | 本轮工作区 | 多次保存共用临时文件，旧快照可能覆盖新任务 | `ArchiveTaskControllerTest` 迟到写入、原子移动回退与保存失败用例通过 | 不支持原子移动时退回普通替换，不能保证断电原子性 |
+| M12 | 本轮工作区 | 按声明大小预检，写完才校验 | `boundedCopyRejectsUnknownAndExcessBytesBeforeWriting`、`understatedEntrySizeLeavesOriginal` 通过 | 保留 CRC、页数与原画廊回滚检查 |
+| L01 | 本轮工作区 | 反斜杠隐藏文件被计入页数 | `readerAndInstallerSkipHiddenEntriesWithEitherSeparator` 通过 | 读 ZIP 与安装均用原始名称，7z 共用过滤函数 |
+| L03 | 本轮工作区 | 任务缺少总大小时被读成 0 | `unknownTotalHasNoProgress` 和往返测试通过 | 缺失、显式 0 和已知大小均覆盖 |

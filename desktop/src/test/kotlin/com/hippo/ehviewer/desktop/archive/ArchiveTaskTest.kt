@@ -34,5 +34,7 @@ class ArchiveTaskTest {
     @Test
     fun unknownTotalHasNoProgress() {
         assertNull(ArchiveTask(totalBytes = -1L).progress)
+        assertEquals(-1L, ArchiveTaskCodec.fromJson("{}").totalBytes)
+        assertEquals(0L, ArchiveTaskCodec.fromJson("""{"totalBytes":0}""").totalBytes)
     }
 }

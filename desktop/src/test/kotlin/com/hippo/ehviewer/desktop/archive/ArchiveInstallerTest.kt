@@ -48,6 +48,24 @@ class ArchiveInstallerTest {
         assertFalse(Files.list(target).use { files -> files.anyMatch { it.fileName.toString().startsWith(".eh-") } })
     }
 
+    @Test fun readerAndInstallerSkipHiddenEntriesWithEitherSeparator() {
+        val file = tmp.newFile().toPath()
+        val name = "dir\\01.PNG"
+        ZipOutputStream(Files.newOutputStream(file)).use { zip ->
+            for (path in listOf("__MACOSX\\._01.jpg", "__MACOSX/02.jpg", "dir\\.hidden.jpg", "dir/.hidden.png", name)) {
+                zip.putNextEntry(ZipEntry(path))
+                zip.write(png)
+                zip.closeEntry()
+            }
+        }
+        com.hippo.ehviewer.desktop.ZipArchiveHandle(file).use {
+            assertEquals(listOf(name), it.entries())
+            assertArrayEquals(png, it.read(name))
+        }
+        installArchive(file, target, 1, {}) {}
+        assertArrayEquals(png, Files.readAllBytes(target.resolve("00000001.png")))
+    }
+
     @Test fun replacesPagesOnly() {
         val original = old
         val progress = Files.writeString(target.resolve(".spider"), "progress")
@@ -60,6 +78,19 @@ class ArchiveInstallerTest {
         assertEquals("progress", Files.readString(progress))
         assertEquals("mine", Files.readString(extra))
         assertEquals(4L, Files.list(target).use { it.count() })
+    }
+
+    @Test fun boundedCopyRejectsUnknownAndExcessBytesBeforeWriting() {
+        val out = ByteArrayOutputStream()
+        val bytes = ByteArray(6) { it.toByte() }
+        assertThrows(IllegalArgumentException::class.java) {
+            copyArchivePage(bytes.inputStream(), out, ByteArray(5), -1) {}
+        }
+        assertEquals(0, out.size())
+        assertThrows(IOException::class.java) {
+            copyArchivePage(bytes.inputStream(), out, ByteArray(5), 5) {}
+        }
+        assertArrayEquals(bytes.copyOf(5), out.toByteArray())
     }
 
     @Test fun onlyPositiveEightDigitPageNamesAreBackedUp() {
@@ -89,6 +120,14 @@ class ArchiveInstallerTest {
     }
 
     @Test fun badCentralDirectoryCrcLeavesOriginal() {
+        corruptCentralDirectory(16)
+    }
+
+    @Test fun understatedEntrySizeLeavesOriginal() {
+        corruptCentralDirectory(24)
+    }
+
+    private fun corruptCentralDirectory(offset: Int) {
         val original = old
         val zip = archive(png)
         val bytes = Files.readAllBytes(zip)
@@ -96,7 +135,7 @@ class ArchiveInstallerTest {
             bytes[i].toInt() == 0x50 && bytes[i + 1].toInt() == 0x4b &&
                 bytes[i + 2].toInt() == 1 && bytes[i + 3].toInt() == 2
         }
-        bytes[central + 16] = (bytes[central + 16].toInt() xor 1).toByte()
+        bytes[central + offset] = (bytes[central + offset] - 1).toByte()
         Files.write(zip, bytes)
         assertThrows(IOException::class.java) {
             installArchive(zip, target, 1, {}) { fail() }

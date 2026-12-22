@@ -1,11 +1,14 @@
 package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.desktop.isImageEntry
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import java.util.UUID
 import org.jetbrains.skia.Image
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -95,14 +98,16 @@ internal fun installArchive(
 private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -> Unit): List<Path> =
     ZipFile(zip.toFile()).use { archive ->
         val entries = archive.entries().asSequence().filter {
-            !it.isDirectory && !it.name.contains("..") &&
-                "." + it.name.substringAfterLast('.', "").lowercase() in SpiderDen.SUPPORT_IMAGE_EXTENSIONS
+            !it.isDirectory && !it.name.contains("..") && isImageEntry(it.name)
         }.toList()
         require(entries.isNotEmpty()) { "归档里没有图片" }
         require(expected <= 0 || entries.size == expected) {
             "归档页数不符，预计 $expected 页，实际 ${entries.size} 页"
         }
-        val required = entries.fold(0L) { sum, entry -> Math.addExact(sum, entry.size) }
+        val required = entries.fold(0L) { sum, entry ->
+            require(entry.size >= 0) { "归档图片大小未知：${entry.name}" }
+            Math.addExact(sum, entry.size)
+        }
         if (required > Files.getFileStore(work).usableSpace) throw IOException("解压空间不足：$work")
         val buffer = ByteArray(64 * 1024)
         entries.mapIndexed { index, entry ->
@@ -112,12 +117,7 @@ private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -
             val crc = CRC32()
             CheckedInputStream(archive.getInputStream(entry), crc).use { input ->
                 Files.newOutputStream(file).use { out ->
-                    while (true) {
-                        checkActive()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        out.write(buffer, 0, n)
-                    }
+                    copyArchivePage(input, out, buffer, entry.size, checkActive)
                 }
             }
             if (Files.size(file) != entry.size || crc.value != entry.crc) {
@@ -127,3 +127,22 @@ private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -
             file
         }
     }
+
+internal fun copyArchivePage(
+    input: InputStream,
+    output: OutputStream,
+    buffer: ByteArray,
+    size: Long,
+    checkActive: () -> Unit,
+) {
+    require(size >= 0 && buffer.isNotEmpty())
+    var remaining = size
+    while (true) {
+        checkActive()
+        val n = input.read(buffer)
+        if (n < 0) return
+        if (n > remaining) throw IOException("归档图片超过声明大小")
+        output.write(buffer, 0, n)
+        remaining -= n
+    }
+}

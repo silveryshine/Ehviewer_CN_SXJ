@@ -1,0 +1,173 @@
+package com.hippo.ehviewer.desktop.archive
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.swing.Swing
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class ArchiveTaskControllerTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val root by lazy { tmp.root.toPath() }
+    private val store by lazy { ArchiveTaskStore(root) }
+    private val zip by lazy { Files.createDirectories(root.resolve("archive-tmp")).resolve("42-100.zip") }
+    private val task by lazy {
+        ArchiveTask(id = 100, gid = 42, tempPath = zip.toString(), status = ArchiveTaskStatus.DOWNLOADING)
+    }
+
+    @Test fun cancelAfterProgressRejectsLateCheckpointAndKeepsNextTask() = runBlocking {
+        val progress = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        lateinit var old: ArchiveTask
+        lateinit var controller: ArchiveTaskController
+        var latest: ArchiveTask? = null
+        controller = ArchiveTaskController(this, store, { worker ->
+            old = worker
+            Files.writeString(zip, "partial")
+            worker.downloadedBytes = 7
+            controller.publish(worker)
+            progress.complete(Unit)
+            check(release.await(5, TimeUnit.SECONDS))
+            controller.checkpoint(worker)
+        }) { latest = it }
+        withContext(Dispatchers.Swing) { controller.start(task) }
+        try {
+            withTimeout(5000) { progress.await() }
+            withContext(Dispatchers.Swing) {
+                assertNotSame(old, latest)
+                assertEquals(7L, latest!!.downloadedBytes)
+                controller.cancel()
+                assertEquals(ArchiveTaskStatus.CANCELLED, store.load()?.status)
+            }
+        } finally {
+            release.countDown()
+        }
+        val workers = coroutineContext.job.children.toList()
+        withTimeout(5000) { workers.joinAll() }
+        assertNull(store.load())
+        assertFalse(Files.exists(zip))
+        assertEquals(ArchiveTaskStatus.CANCELLED, latest!!.status)
+        val next = task.copy(id = 101, tempPath = zip.resolveSibling("42-101.zip").toString())
+        store.save(next)
+        controller.checkpoint(old)
+        store.discard(old)
+        assertEquals(next, store.load())
+    }
+
+    @Test fun immediateResumeWaitsForOldWriterBeforeReusingZip() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val done = CompletableDeferred<Unit>()
+        lateinit var controller: ArchiveTaskController
+        lateinit var first: ArchiveTask
+        controller = ArchiveTaskController(this, store, { worker ->
+            if (attempts.incrementAndGet() == 1) {
+                first = worker
+                Files.writeString(zip, "partial")
+                worker.downloadedBytes = 7
+                entered.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+            } else {
+                assertEquals(7L, worker.downloadedBytes)
+                assertEquals("partial", Files.readString(zip))
+                first.downloadedBytes = 999
+                controller.checkpoint(first)
+                assertEquals(7L, store.load()!!.downloadedBytes)
+                worker.status = ArchiveTaskStatus.DONE
+            }
+        }) { if (it.status == ArchiveTaskStatus.DONE) done.complete(Unit) }
+        withContext(Dispatchers.Swing) { controller.start(task) }
+        try {
+            withTimeout(5000) { entered.await() }
+            withContext(Dispatchers.Swing) {
+                controller.pause()
+                assertEquals(ArchiveTaskStatus.PAUSED, store.load()?.status)
+                controller.resume()
+                assertEquals(1, attempts.get())
+            }
+        } finally {
+            release.countDown()
+        }
+        withTimeout(5000) { done.await() }
+        assertNull(store.load())
+        assertFalse(Files.exists(zip))
+    }
+
+    @Test fun restartDiscardsCancelledDownloadButPreservesPausedZip() = runBlocking {
+        Files.writeString(zip, "partial")
+        val controller = ArchiveTaskController(this, store, {}, {})
+        store.save(task.copy(status = ArchiveTaskStatus.PAUSED))
+        assertEquals(ArchiveTaskStatus.PAUSED, controller.restore()?.status)
+        assertTrue(Files.exists(zip))
+        store.save(task.copy(status = ArchiveTaskStatus.CANCELLED))
+        assertNull(controller.restore())
+        assertFalse(Files.exists(zip))
+        assertNull(store.load())
+    }
+
+    @Test fun cancellationAfterCommitDoesNotResurrectOrUndoCompletedTask() = runBlocking {
+        val committed = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val finished = CompletableDeferred<ArchiveTaskStatus>()
+        val controller = ArchiveTaskController(this, store, { worker ->
+            worker.status = ArchiveTaskStatus.DONE
+            committed.complete(Unit)
+            check(release.await(5, TimeUnit.SECONDS))
+        }) { if (it.status == ArchiveTaskStatus.DONE) finished.complete(it.status) }
+        withContext(Dispatchers.Swing) { controller.start(task) }
+        try {
+            withTimeout(5000) { committed.await() }
+            withContext(Dispatchers.Swing) { controller.cancel() }
+        } finally {
+            release.countDown()
+        }
+        assertEquals(ArchiveTaskStatus.DONE, withTimeout(5000) { finished.await() })
+        assertNull(store.load())
+    }
+
+    @Test fun failedDownloadCanBeCancelledAfterRestart() = runBlocking {
+        Files.writeString(zip, "partial")
+        val failed = CompletableDeferred<Unit>()
+        val original = ArchiveTaskController(this, store, { throw IOException("network") }) {
+            if (it.status == ArchiveTaskStatus.FAILED) failed.complete(Unit)
+        }
+        withContext(Dispatchers.Swing) { original.start(task) }
+        withTimeout(5000) { failed.await() }
+        val restarted = ArchiveTaskController(this, store, {}, {})
+        withContext(Dispatchers.Swing) {
+            assertEquals(ArchiveTaskStatus.FAILED, restarted.restore()?.status)
+            restarted.cancel()
+        }
+        assertFalse(Files.exists(zip))
+        assertNull(store.load())
+    }
+
+    @Test fun fallbackAndFailedPublishPreserveLastValidSnapshot() {
+        val fallback = ArchiveTaskStore(root) { _, _ ->
+            throw AtomicMoveNotSupportedException("a", "b", "unsupported")
+        }
+        store.save(task)
+        val paused = task.copy(status = ArchiveTaskStatus.PAUSED)
+        fallback.save(paused)
+        assertEquals(paused, store.load())
+        ArchiveTaskStore(root) { _, _ -> throw IOException("injected failure") }.save(task)
+        assertEquals(paused, store.load())
+        assertFalse(Files.list(root).use { paths -> paths.anyMatch { it.toString().endsWith(".tmp") } })
+    }
+
+    @Test fun discardNeverDeletesUnmanagedFiles() {
+        for (file in listOf(root.resolve("42-100.zip"), zip.resolveSibling("personal.zip"), zip.resolveSibling("43-100.zip"))) {
+            Files.writeString(file, "mine")
+            store.discard(task.copy(tempPath = file.toString()))
+            assertEquals("mine", Files.readString(file))
+        }
+    }
+}

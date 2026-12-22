@@ -109,7 +109,7 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
             InstallPhase.BACKING_UP, InstallPhase.REPLACING, InstallPhase.RESTORING -> entry.restore(repos)
             InstallPhase.COMMITTED -> {
                 entry.rescueLegacyImages()
-                clearCommittedTask(repos.databaseFile.toAbsolutePath().parent, entry.taskId)
+                ArchiveTaskStore(repos.databaseFile.toAbsolutePath().parent).clearCommitted(entry.taskId)
             }
             InstallPhase.EXTRACTING, InstallPhase.ROLLED_BACK -> Unit
         }
@@ -122,16 +122,4 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
     } catch (e: Exception) {
         throw IOException("归档恢复或清理未完成，工作目录：$work，备份位置：${entry.backup}。原因：${e.message}", e)
     }
-}
-
-private fun clearCommittedTask(config: Path, taskId: Long) {
-    val file = config.resolve("archive_task.json")
-    if (Files.notExists(file)) return
-    val task = ArchiveTaskCodec.fromJson(Files.readString(file))
-    if (task.id != taskId) return
-    val zip = Path.of(task.tempPath).toAbsolutePath().normalize()
-    if (zip.parent == config.resolve("archive-tmp") && zip.fileName.toString().endsWith(".zip")) {
-        Files.deleteIfExists(zip)
-    }
-    Files.deleteIfExists(file)
 }

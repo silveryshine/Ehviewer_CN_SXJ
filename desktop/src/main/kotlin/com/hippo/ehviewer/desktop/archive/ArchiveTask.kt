@@ -1,9 +1,6 @@
 package com.hippo.ehviewer.desktop.archive
 
 import com.alibaba.fastjson.JSON
-import com.hippo.ehviewer.desktop.DesktopBootstrap
-import java.nio.file.Files
-import java.nio.file.Path
 
 enum class ArchiveTaskStatus {
     DOWNLOADING,
@@ -73,7 +70,7 @@ object ArchiveTaskCodec {
             tempPath = json.getString("tempPath") ?: "",
             archiveReady = json.getBooleanValue("archiveReady"),
             downloadedBytes = json.getLongValue("downloadedBytes"),
-            totalBytes = json.getLongValue("totalBytes"),
+            totalBytes = json.getLong("totalBytes") ?: -1L,
             status = runCatching {
                 ArchiveTaskStatus.valueOf(json.getString("status"))
             }.getOrDefault(ArchiveTaskStatus.PAUSED),
@@ -81,44 +78,5 @@ object ArchiveTaskCodec {
             pages = json.getIntValue("pages"),
             error = json.getString("error"),
         )
-    }
-}
-
-object ArchiveTaskStore {
-
-    private val file: Path
-        get() = DesktopBootstrap.get().configDirectory.resolve("archive_task.json")
-
-    fun load(): ArchiveTask? {
-        return try {
-            if (!Files.isRegularFile(file)) return null
-            ArchiveTaskCodec.fromJson(Files.readString(file))
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    fun save(task: ArchiveTask) {
-        try {
-            Files.createDirectories(file.parent)
-            val temp = file.resolveSibling("archive_task.json.tmp")
-            Files.writeString(temp, ArchiveTaskCodec.toJson(task))
-            Files.move(
-                temp,
-                file,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (e: Exception) {
-            // task persistence must not break downloads
-        }
-    }
-
-    fun clear() {
-        try {
-            Files.deleteIfExists(file)
-        } catch (e: Exception) {
-            // ignore
-        }
     }
 }

@@ -15,8 +15,9 @@ interface ArchiveHandle : Closeable {
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp")
 
-private fun isImageEntry(name: String): Boolean {
-    if (name.startsWith("__MACOSX/") || name.substringAfterLast('/').startsWith(".")) {
+internal fun isImageEntry(name: String): Boolean {
+    val path = name.replace('\\', '/')
+    if (path.startsWith("__MACOSX/") || path.substringAfterLast('/').startsWith(".")) {
         return false
     }
     return name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS

@@ -46,6 +46,7 @@ import com.hippo.ehviewer.desktop.ZipArchiveHandle
 import com.hippo.ehviewer.desktop.archive.ArchiveTask
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
+import com.hippo.ehviewer.desktop.archive.ArchiveTaskController
 import com.hippo.ehviewer.desktop.archive.installArchive
 import com.hippo.ehviewer.desktop.archive.verifyArchiveDirectory
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
@@ -56,6 +57,9 @@ import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderInfo
 import com.hippo.ehviewer.spider.SpiderQueen
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -381,8 +385,20 @@ class MainViewModel {
         private set
 
     private var archiveDetail: GalleryDetail? = null
-    private var archiveJob: Job? = null
-    private var archivePauseRequested = false
+    private val archiveStore = ArchiveTaskStore(DesktopBootstrap.get().configDirectory)
+    private val archiveController = ArchiveTaskController(scope, archiveStore, ::runArchiveTask) { task ->
+        archiveTask = task
+        val downloading = task.status == ArchiveTaskStatus.DOWNLOADING
+        archiveUi = archiveUi?.copy(
+            active = downloading || task.status == ArchiveTaskStatus.EXTRACTING,
+            progress = if (task.status == ArchiveTaskStatus.DONE) 1f else task.progress,
+            message = if (downloading && task.downloadedBytes > 0) {
+                "下载归档 ${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}"
+            } else task.message,
+            error = task.error,
+        )
+        if (task.status == ArchiveTaskStatus.DONE) refreshDownloads()
+    }
 
     internal var readerState by mutableStateOf<ReaderUiState?>(null)
         private set
@@ -415,21 +431,7 @@ class MainViewModel {
     private var detailBackRoute: Route = Route.List
 
     init {
-        archiveTask = ArchiveTaskStore.load()?.let { task ->
-            when (task.status) {
-                ArchiveTaskStatus.DOWNLOADING, ArchiveTaskStatus.EXTRACTING -> {
-                    task.status = ArchiveTaskStatus.PAUSED
-                    task.message = "上次退出，已暂停"
-                    ArchiveTaskStore.save(task)
-                    task
-                }
-                ArchiveTaskStatus.PAUSED, ArchiveTaskStatus.FAILED -> task
-                else -> {
-                    ArchiveTaskStore.clear()
-                    null
-                }
-            }
-        }
+        archiveTask = archiveController.restore()
         scope.launch { loadTagDatabaseInternal(false) }
         scope.launch {
             val labels = withContext(Dispatchers.IO) {
@@ -1376,18 +1378,17 @@ class MainViewModel {
     fun startArchiveDownload(origin: Boolean) {
         val detail = archiveDetail ?: return
         val data = archiveUi?.data ?: return
-        if (archiveJob?.isCompleted == false) {
-            return
-        }
+        if (archiveTask != null) return
         val formUrl = (if (origin) data.originalUrl else data.resampleUrl)
         if (formUrl.isNullOrEmpty()) {
             archiveUi = archiveUi?.copy(error = "该档位不可用")
             return
         }
         val tempDir = DesktopBootstrap.get().configDirectory.resolve("archive-tmp")
-        val temp = tempDir.resolve("${detail.gid}-${System.currentTimeMillis()}.zip")
+        val taskId = System.currentTimeMillis()
+        val temp = tempDir.resolve("${detail.gid}-$taskId.zip")
         val task = ArchiveTask(
-            id = System.currentTimeMillis(),
+            id = taskId,
             gid = detail.gid,
             token = detail.token,
             title = detail.title,
@@ -1406,95 +1407,14 @@ class MainViewModel {
             status = ArchiveTaskStatus.DOWNLOADING,
             message = "准备下载归档…",
         )
-        archiveTask = task
-        archiveUi = archiveUi?.copy(active = true, progress = 0f, message = task.message, error = null)
-        ArchiveTaskStore.save(task)
-        launchArchiveTask(task)
+        archiveController.start(task)
     }
 
-    fun pauseArchiveDownload() {
-        val task = archiveTask ?: return
-        if (task.status != ArchiveTaskStatus.DOWNLOADING) return
-        task.status = ArchiveTaskStatus.PAUSED
-        task.message = "已暂停"
-        archivePauseRequested = true
-        archiveTask = task.copy()
-        archiveUi = archiveUi?.copy(active = false, message = task.message)
-        ArchiveTaskStore.save(task)
-        archiveJob?.cancel()
-    }
+    fun pauseArchiveDownload() = archiveController.pause()
 
-    fun resumeArchiveDownload() {
-        val task = archiveTask ?: return
-        if (task.status != ArchiveTaskStatus.PAUSED && task.status != ArchiveTaskStatus.FAILED) {
-            return
-        }
-        task.status = ArchiveTaskStatus.DOWNLOADING
-        task.message = "继续下载归档…"
-        task.error = null
-        archivePauseRequested = false
-        archiveTask = task.copy()
-        archiveUi = archiveUi?.copy(active = true, progress = task.progress, message = task.message, error = null)
-        ArchiveTaskStore.save(task)
-        launchArchiveTask(task)
-    }
+    fun resumeArchiveDownload() = archiveController.resume()
 
-    fun cancelArchiveDownload() {
-        val task = archiveTask ?: return
-        task.status = ArchiveTaskStatus.CANCELLED
-        task.message = "已取消"
-        archivePauseRequested = true
-        archiveTask = task.copy()
-        archiveUi = archiveUi?.copy(active = false, message = task.message)
-        ArchiveTaskStore.save(task)
-        if (archiveJob?.isActive == true) {
-            archiveJob?.cancel()
-        } else {
-            cleanupArchiveTask(task)
-            ArchiveTaskStore.clear()
-        }
-    }
-
-    private fun launchArchiveTask(task: ArchiveTask) {
-        archivePauseRequested = false
-        archiveJob = scope.launch {
-            try {
-                runArchiveTask(task)
-            } catch (e: CancellationException) {
-                if (task.status == ArchiveTaskStatus.DONE) throw e
-                if (task.status == ArchiveTaskStatus.CANCELLED) {
-                    cleanupArchiveTask(task)
-                    ArchiveTaskStore.clear()
-                } else {
-                    task.status = ArchiveTaskStatus.PAUSED
-                    task.message = "已暂停"
-                    ArchiveTaskStore.save(task)
-                }
-                throw e
-            } catch (e: Throwable) {
-                val extracting = task.status == ArchiveTaskStatus.EXTRACTING
-                task.status = ArchiveTaskStatus.FAILED
-                task.error = e.message ?: e.javaClass.simpleName
-                task.message = "归档下载失败"
-                if (extracting) {
-                    cleanupArchiveTask(task)
-                    ArchiveTaskStore.clear()
-                } else {
-                    ArchiveTaskStore.save(task)
-                }
-            } finally {
-                withContext(Dispatchers.Swing) {
-                    archiveTask = task.copy()
-                    archiveUi = archiveUi?.copy(
-                        active = false,
-                        progress = task.progress,
-                        message = task.message,
-                        error = task.error,
-                    )
-                }
-            }
-        }
-    }
+    fun cancelArchiveDownload() = archiveController.cancel()
 
     private suspend fun runArchiveTask(task: ArchiveTask) {
         val target = withContext(Dispatchers.IO) {
@@ -1503,17 +1423,32 @@ class MainViewModel {
             }
             archiveTarget(task).also { verifyArchiveDirectory(it) }
         }
-        val zip = java.nio.file.Paths.get(task.tempPath)
+        val zip = requireNotNull(archiveStore.zipPath(task)) { "归档临时路径无效" }
         if (!task.archiveReady || !Files.isRegularFile(zip) || Files.size(zip) != task.downloadedBytes) {
             task.archiveReady = false
-            downloadArchiveTaskFile(task, target)
+            coroutineScope {
+                // Cancel this attempt's synchronous requests, including the form POST in EhEngine.
+                val calls = ReaderHttpCalls(DesktopBootstrap.get().http().client())
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        calls.close()
+                    }
+                }
+                try {
+                    downloadArchiveTaskFile(task, target, zip, calls.client)
+                } finally {
+                    watcher.cancel()
+                }
+            }
             task.archiveReady = true
         }
 
         task.status = ArchiveTaskStatus.EXTRACTING
         task.message = "解压归档…"
-        publishArchiveTask(task)
-        withContext(Dispatchers.IO) { ArchiveTaskStore.save(task) }
+        archiveController.publish(task)
+        archiveController.checkpoint(task)
 
         val detail = task.toGalleryDetail()
         withContext(Dispatchers.IO) {
@@ -1530,19 +1465,7 @@ class MainViewModel {
             task.status = ArchiveTaskStatus.DONE
             task.message = "完成：已解压 $count 页"
             task.downloadedBytes = if (task.totalBytes > 0) task.totalBytes else task.downloadedBytes
-            cleanupArchiveTask(task)
-            ArchiveTaskStore.clear()
         }
-        publishArchiveTask(task)
-        withContext(Dispatchers.Swing) {
-            archiveUi = archiveUi?.copy(
-                active = false,
-                progress = 1f,
-                message = task.message,
-                error = null,
-            )
-        }
-        refreshDownloads()
     }
 
     private fun archiveTarget(task: ArchiveTask): java.nio.file.Path {
@@ -1554,10 +1477,12 @@ class MainViewModel {
         return target
     }
 
-    private suspend fun downloadArchiveTaskFile(task: ArchiveTask, target: java.nio.file.Path) {
-        val platform = DesktopBootstrap.get()
-        val client = platform.http().client()
-        val temp = java.nio.file.Paths.get(task.tempPath)
+    private suspend fun downloadArchiveTaskFile(
+        task: ArchiveTask,
+        target: java.nio.file.Path,
+        temp: java.nio.file.Path,
+        client: okhttp3.OkHttpClient,
+    ) {
         withContext(Dispatchers.IO) { verifyArchiveDirectory(temp.parent) }
         val dltype = if (task.origin) "org" else "res"
         val dlcheck = if (task.origin) "Download Original Archive" else "Download Resample Archive"
@@ -1605,14 +1530,11 @@ class MainViewModel {
                         var lastUpdate = 0L
                         var lastPersist = 0L
                         while (true) {
-                            if (archivePauseRequested ||
-                                task.status != ArchiveTaskStatus.DOWNLOADING
-                            ) {
-                                throw CancellationException("archive paused")
-                            }
+                            ensureActive()
                             val read = input.read(buffer)
                             if (read < 0) break
                             DownloadRateLimiter.acquire(read)
+                            ensureActive()
                             output.write(buffer, 0, read)
                             copied += read
                             task.downloadedBytes = copied
@@ -1620,24 +1542,18 @@ class MainViewModel {
                             val now = System.currentTimeMillis()
                             if (now - lastUpdate > 250) {
                                 lastUpdate = now
-                                withContext(Dispatchers.Swing) {
-                                    archiveTask = task.copy()
-                                    archiveUi = archiveUi?.copy(
-                                        progress = task.progress,
-                                        message = "下载归档 ${formatBytes(copied)} / ${formatBytes(total)}",
-                                    )
-                                }
+                                archiveController.publish(task)
                             }
                             if (now - lastPersist > 2000) {
                                 lastPersist = now
-                                ArchiveTaskStore.save(task)
+                                archiveController.checkpoint(task)
                             }
                         }
                         task.downloadedBytes = copied
                         if (total <= 0) task.totalBytes = copied
                     }
                 }
-                ArchiveTaskStore.save(task)
+                archiveController.checkpoint(task)
             }
         }
     }
@@ -1668,14 +1584,6 @@ class MainViewModel {
                 )
             }
         }
-    }
-
-    private suspend fun publishArchiveTask(task: ArchiveTask) {
-        withContext(Dispatchers.Swing) { archiveTask = task.copy() }
-    }
-
-    private fun cleanupArchiveTask(task: ArchiveTask) {
-        runCatching { Files.deleteIfExists(java.nio.file.Paths.get(task.tempPath)) }
     }
 
     private fun ArchiveTask.toGalleryDetail(): GalleryDetail = GalleryDetail().apply {

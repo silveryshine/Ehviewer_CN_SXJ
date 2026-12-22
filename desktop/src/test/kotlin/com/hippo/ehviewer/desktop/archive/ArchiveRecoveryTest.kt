@@ -176,6 +176,71 @@ class ArchiveRecoveryTest {
         verifyRestart(true)
     }
 
+    private fun recoverCommitted(json: String) {
+        replace(2)
+        advance(InstallPhase.COMMITTED)
+        Files.writeString(taskFile, json)
+        repeat(2) {
+            SqliteRepositories(config.resolve(".").resolve("ehviewer.db")).use { repos ->
+                recoverArchiveInstall(repos)
+                assertNull(repos.pendingInstall())
+            }
+        }
+        assertFalse(Files.exists(work))
+        names.forEach { assertEquals("new-$it", Files.readString(target.resolve(it))) }
+    }
+
+    @Test fun malformedTaskIsQuarantinedAfterCommit() {
+        recoverCommitted("{")
+        assertFalse(Files.exists(taskFile))
+        assertTrue(Files.exists(zip))
+        val retained = Files.list(config).use { files ->
+            files.filter { it.fileName.toString().startsWith("archive_task.json.invalid-") }.findFirst().get()
+        }
+        assertEquals("{", Files.readString(retained))
+    }
+
+    @Test fun invalidZipPathCannotBlockCommittedInstall() {
+        recoverCommitted(ArchiveTaskCodec.toJson(ArchiveTask(id = 42, tempPath = "bad\u0000.zip")))
+        assertFalse(Files.exists(taskFile))
+        assertTrue(Files.exists(zip))
+    }
+
+    @Test fun committedCleanupLeavesUnrelatedTaskAlone() {
+        val other = ArchiveTaskCodec.toJson(ArchiveTask(id = 43, tempPath = zip.toString()))
+        recoverCommitted(other)
+        assertEquals(other, Files.readString(taskFile))
+        assertTrue(Files.exists(zip))
+    }
+
+    @Test fun committedCleanupIgnoresPathsOutsideArchiveTemp() {
+        val outside = Files.writeString(config.resolve("42-42.zip"), "mine")
+        recoverCommitted(ArchiveTaskCodec.toJson(ArchiveTask(id = 42, tempPath = outside.toString())))
+        assertEquals("mine", Files.readString(outside))
+        assertFalse(Files.exists(taskFile))
+    }
+
+    @Test fun committedCleanupNormalizesConfigPath() {
+        recoverCommitted(Files.readString(taskFile))
+        assertFalse(Files.exists(taskFile))
+        assertFalse(Files.exists(zip))
+    }
+
+    @Test fun taskReadFailureStillPreservesJournalForRetry() {
+        replace(2)
+        advance(InstallPhase.COMMITTED)
+        Files.delete(taskFile)
+        Files.createDirectory(taskFile)
+        SqliteRepositories(database).use { repos ->
+            assertThrows(IOException::class.java) { recoverArchiveInstall(repos) }
+            assertEquals(InstallPhase.COMMITTED, repos.pendingInstall()?.phase)
+            assertTrue(Files.exists(entry.backup))
+            Files.delete(taskFile)
+            recoverArchiveInstall(repos)
+            assertNull(repos.pendingInstall())
+        }
+    }
+
     @Test fun conflictPreservesJournalUntilNextRestart() {
         replace(0)
         val conflict = Files.createDirectory(target.resolve(names.last()))
