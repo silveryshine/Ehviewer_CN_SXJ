@@ -12,6 +12,7 @@
 | H | High | H01–H06 | 第二轮 Gemini 审查原列为高危的问题 |
 | M | Medium | M01–M12 | 第二轮 Gemini 审查原列为中危的问题 |
 | L | Low | L01–L06 | 第二轮 Gemini 审查原列为低危的问题 |
+| F | Follow-up | F01 | 初次修复后复查发现的补充问题 |
 
 **当前修复顺序看 P0–P3 和任务依赖**，P0 优先级最高。例如 `M09 · P0` 表示第二轮原列中危的第 9 项。复测确认文件优先导入会产生重复记录，因此本计划将它提升到 P0，实施前先修 H01 和 L04。
 
@@ -21,15 +22,29 @@
 |---|---:|---|
 | 已修复，保留回归 | 4 | B01–B04 |
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
-| 待修复或防御性加固 | 17 | B05、B06、B08–B10 及第二轮其余 12 项 |
+| 待修复或防御性加固 | 18 | B05、B06、B08–B10、第二轮其余 12 项及 F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 已完成数据库一致性与导入导出五项及归档可靠性六项。下一步处理下载引擎并发问题 H03、M02、M04（下文第 1 批）。完成任务退出保证后，复用第 2 批的替换恢复机制处理第 4 批。其余条目按优先级推进。P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心操作，P2 为边界可靠性，P3 为低概率加固。每项验收通过并记录提交或工作区状态后才勾选。
+**执行顺序** 前两批已完成，下一步处理第 3 批下载引擎并发安全。第 4 批依赖第 3 批的任务退出保证和第 2 批的替换恢复机制。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+
+| 批次 | 主题 | 问题编号 |
+|---|---|---|
+| 1 | 数据库一致性与导入导出 | H01、L04、M09、H05、M08 |
+| 2 | 归档任务可靠性 | H04、M07、B07、L03、M12、L01 |
+| 3 | 下载引擎并发安全 | H03、M02、M04 |
+| 4 | 安全重下与分辨率 | B06、B10 |
+| 5 | 配置与数据目录安全 | M06（设置）、H06、B05 |
+| 6 | 图片下载与 Spider 元数据 | M06（画廊元数据）、H02、M05、M03 |
+| 7 | 本地库与界面状态 | L05、B08、B09 |
+| 8 | 缩略图性能优化 | M01 |
+| 9 | 资源管理与异常处理 | L06、M10、F01 |
+
+P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心操作，P2 为边界可靠性，P3 为低概率加固。每项验收通过并记录提交或工作区状态后才勾选。
 
 ## 接手指南
 
-只拿到一个编号时，先搜索文中的编号，读对应清单和同节的复现说明。批次编号沿用模块分组。已勾选项保留修复前的描述，实际修复和验证状态见文末。单项修复无需顺带改完整个模块。基线之后如已有相关提交，先用下述用例检查仍能否复现，避免重复实现。
+正文按源码模块分组，批次以上表为准。只拿到一个编号时，先搜索文中的编号，读对应清单和同节的复现说明。已勾选项保留修复前的描述，实际修复和验证状态见文末。单项修复无需顺带改完整个模块。基线之后如已有相关提交，先用下述用例检查仍能否复现，避免重复实现。
 
 | 简称 | 源码根目录（相对仓库根目录） | 测试位置 |
 |---|---|---|
@@ -55,7 +70,7 @@ B05 的暂停任务处理、B10 的混合档位展示均为建议。先保持旧
 
 **验证依据** 上轮已用临时数据库复现 H01、H04、H05、M08、M09。M08 通过构造嵌套调用复现，当前未发现生产调用链嵌套。其余项来自源码和调用时序核对，竞态与故障场景需补可重复测试。未勾选的验收条件仍为待执行目标。
 
-## 第 1 批　下载任务生命周期
+## 下载任务生命周期
 
 定位于 `DownloadEngine.java` 的入队、暂停、恢复、关闭和 `runTask`，以及 `SpiderQueen.java` 的 `downloadAll`、`cancel`。
 
@@ -110,7 +125,7 @@ if (queen != null) {
 3. **M02** 在创建 queen 后、首次提交前及已有部分页面提交后分别触发 `cancel`。检查 `shutdown` 后不再接受新工作，已接收页能执行 finally，未接收页不会被永久计入等待数。保留原有优雅关闭语义，直接改用 `shutdownNow` 会丢弃已排队页的倒计时。
 4. 快速暂停再恢复同一个 gid，直到旧请求退出前保持新任务可追踪。检查 `downloads`、等待队列和实际文件三者。供 B06 使用的停止信号需涵盖仍可能发布文件的页面线程，仅移除数据库行不够。
 
-## 第 2 批　归档恢复、取消与解压
+## 归档恢复、取消与解压
 
 定位于 `Main.kt`、`archive/ArchiveRecovery.kt`、`ArchiveTask.kt`、`ArchiveInstaller.kt` 和 `MainViewModel.kt` 的归档流程。
 
@@ -217,7 +232,7 @@ if (queen != null) {
 - **B07 / M07** 在进度回调执行 `archiveTask = task.copy()` 后暂停后台读，点击取消。基线的 `cancelArchiveDownload` 修改 UI 副本，`launchArchiveTask` 的异常分支检查原对象，可能重新保存 PAUSED。让旧进度写入晚于取消或下一任务，验证 JSON、ZIP、UI 和重启状态。对照测试暂停应保留 ZIP。仅给 `save` 加锁无法阻止旧快照晚到，清除也要核对任务归属。检查 `cleanupArchiveTask` 与恢复路径使用一致的路径约束。
 - **M12 / L01 / L03** 对流拷贝单测传入声明 5 字节、实际 6 字节的输入，断言超限部分未写入。若 ZIP 库先拒绝异常条目，单测仍需覆盖拷贝上限。另测 `__MACOSX\._01.jpg`、`dir/.hidden.png` 和正常嵌套图片。旧任务样本仅移除 `totalBytes` 字段，确保测试失败原因不来自其他必填字段。
 
-## 第 3 批　数据库一致性与 Android 互通
+## 数据库一致性与 Android 互通
 
 定位于 `platform/SqliteRepositories.kt`、`importer/AndroidDbImporter.kt` 和 `AndroidDbExporter.kt`。H01、L04 应先于 M09 完成。H05 可独立修复。
 
@@ -341,7 +356,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 导出失败当前由 `SettingsPane` 捕获。H05 的关键检查是旧目标能否恢复。临时库关闭前不要发布，失败清理只针对本次创建的文件。
 
-## 第 4 批　安全重下与分辨率
+## 安全重下与分辨率
 
 定位于 `MainViewModel.kt` 的本地库批量重下、下载列表 `redownload`、`completeLibraryDownloads` 和下载结果同步逻辑。
 
@@ -379,7 +394,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 - **B10** 跟踪 `completeLibraryDownloads` → `DownloadEngine.enqueue/startTask` → `MainViewModel` 同步下载结果到本地库。引擎还用 `isOriginTask` 恢复下载档位，直接把任务字段改成未知会影响续传。先构造 3 页样本，第 1、3 页原图，第 2 页缺失，默认普通档。检查入队、失败、重启、成功四个时点。未知来源可保守显示未知，已有页不可因补全被清掉。
 - 如复用归档替换代码，注意 `archive_install` 是单槽记录，普通重下与归档不能覆盖彼此的恢复记录。普通任务结束也不能误清另一归档的任务 JSON 或 ZIP。
 
-## 第 5 批　数据目录与持久化
+## 数据目录与持久化
 
 ### B05 · P1　迁移数据目录中断后重试，客户端会把半成品当成完整库，漏掉 Cookie、设置或标签
 
@@ -453,7 +468,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 | H02 | 用项目已有合法 Token 样本写入至少两页，重建 Queen，调用 `setDetail` 只提供一页预览，再用 `SpiderInfo.read` 检查另一页 | `getSpiderInfo(GalleryInfo)` 当前走 `readHeader`，不要误改 `GalleryDetail` 重载或扩大扫描开销 |
 | M05 | 用内部控制字符、结尾多个点、长中文及 emoji 标题创建目录，再用旧 dirname 映射打开已下载画廊 | 保留 gid 前缀和完整字符，为页名与临时目录预留路径空间。已有合法映射不得因标题变化而失效 |
 
-## 第 6 批　网络请求与界面状态
+## 网络请求与界面状态
 
 ### M03 · P1　图片候选地址全部失败后，`SpiderQueen` 取得 API 换源参数却没有发起下一次请求
 
@@ -512,7 +527,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 - **B09** 从 `SettingsPane.kt` 的手动 Cookie 保存分支开始，当前在 `EhEngine.getFavorites` 前已写入登录标记。分别模拟明确认证失败、超时、成功后退出、验证中退出再收到成功，核对界面和重启后的 `CoreSettings.isLogin()`。保留其他登录入口，测试使用假凭证。
 - **M01** 两个组件请求相同 URL，让第一个在网络返回前离开，第二个仍应获得结果或可重试的失败态。大量不同 URL 用固定尺寸位图验证缓存预算，另测 `clear()`、写盘失败及同组件切换 URL。仅重新抛出取消异常而未完成共享 deferred 会让等待者挂起。
 
-## 第 7 批　资源与缓存维护
+## 第 9 批　资源管理与异常处理
 
 ### L06 · P2　启动下载引擎或初始化 Cookie 数据库失败时，已创建的工作线程或 SQLite 连接可能未释放
 
@@ -542,6 +557,20 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 - **L06** `DownloadEngine` 构造时已经启动 worker。让 `resumePending()` 抛错后重试 `DesktopDownloads.get()`，检查失败实例已关闭且只有新实例消费任务。Cookie 存储则在连接建立后、建表完成前模拟失败，检查连接已关闭。测试不要关闭正常共享实例。
 - **M10** 复用 `ReadPageCacheTest` 的假时钟和执行器，首次在 `execute` 接收任务前抛出拒绝异常，第二次实际运行。检查 `running/requested` 能恢复，触发超额后容量确实下降。只在 Runnable 内部使用 finally 覆盖不到提交失败。
+
+### F01 · P3　新归档任务替换失败任务后，旧临时 ZIP 删除失败或进程中断会导致文件长期占用磁盘
+
+相关源码　[ArchiveTaskController.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTaskController.kt)、[ArchiveTaskStore.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTaskStore.kt)、[ArchiveTaskControllerTest.kt](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveTaskControllerTest.kt)
+
+**代码位置与原因**　在 `85ed9184`，`ArchiveTaskController.start()` 将旧 FAILED 任务交给 `ArchiveTaskStore.save(task, replacing)`。新任务记录发布后才尝试删除旧 ZIP。此时若删除失败，只记录警告。若进程在发布后、删除前退出，也没有可供重启后重试的清理记录。
+
+**复现步骤**　在临时配置目录创建失败任务 A 和部分下载的 `archive-tmp/<gid>-<time>.zip`。用 Windows 禁止共享删除的文件句柄占用 A 的 ZIP，再明确选择新任务 B。确认 B 已持久化，随后释放句柄并重启。当前 A 的 ZIP 仍在，任务记录只指向 B，大型归档可能残留数 GB。
+
+**建议修复**　在发布 B 前持久记录待清理候选 A 的任务身份和受管 ZIP 路径。确认 B 已成功发布且 A 不再被引用后才允许删除。若 B 保存失败或发布前进程退出，A 必须仍可续传。清理失败保留记录，启动恢复完成后在后台重试。清理结果不得改变已成功发布的 B，也不得阻塞新下载。
+
+**删除边界**　清理与任务切换共用同步保护，删除前重新核对当前任务、待恢复事务及文件归属。遇到记录不可读、未确认的损坏记录、路径越界、链接重定向或文件身份不明时跳过。不得仅凭文件名、扩展名或修改时间清扫目录，也不得追删清单建立前来源不明的 ZIP。
+
+- [ ] **验收 F01**　覆盖 Windows 文件占用后解锁重试、发布前后两处进程中断、B 保存失败、重复清理和任务记录不可读。确认只删除已废弃的 A，保留当前任务、暂停任务、可续传的失败任务及用户文件，清理完成后移除对应清单项。
 
 ## 未纳入修复的两项
 
