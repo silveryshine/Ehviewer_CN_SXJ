@@ -8,5 +8,8 @@ public interface Storage {
     /** 默认下载目录。 */
     StorageRef downloadDir();
 
+    /** UTF-16 units available for a newly generated gallery directory component. */
+    default int galleryNameLimit() { return 120; }
+
     boolean ensureDirectory(StorageRef dir);
 }

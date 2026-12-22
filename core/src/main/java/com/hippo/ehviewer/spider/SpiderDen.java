@@ -15,7 +15,9 @@ import java.util.regex.Pattern;
  */
 public final class SpiderDen {
 
-    private static final Pattern INVALID_FILENAME = Pattern.compile("[\\\\/:*?\"<>|]");
+    private static final Pattern INVALID_FILENAME = Pattern.compile("[\\x00-\\x1f\\\\/:*?\"<>|]");
+    private static final Pattern DEVICE_NAME = Pattern.compile(
+            "(?i)^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *(?:\\.|$)");
 
     // With dot，与 Android GalleryProvider2 保持一致
     public static final String[] SUPPORT_IMAGE_EXTENSIONS = {
@@ -36,22 +38,32 @@ public final class SpiderDen {
         if (repos == null) {
             return null;
         }
-        String dirname = repos.downloads().getDirname(info.gid);
+        String dirname = usableName(repos.downloads().getDirname(info.gid), storage, info.gid);
         return dirname == null ? null : storage.downloadDir().child(dirname);
     }
 
     public static StorageRef getGalleryDownloadDir(Storage storage, GalleryInfo info) {
         Repositories repos = CoreRepositories.get();
-        String dirname = repos == null ? null : repos.downloads().getDirname(info.gid);
+        String stored = repos == null ? null : repos.downloads().getDirname(info.gid);
+        String dirname = usableName(stored, storage, info.gid);
         if (dirname == null) {
-            dirname = sanitizeFilename(info.gid + "-" + EhUtils.getSuitableTitle(info));
-            if (repos != null) {
-                repos.downloads().putDirname(info.gid, dirname);
-            }
+            dirname = sanitizeFilename(info.gid + "-" + EhUtils.getSuitableTitle(info), storage.galleryNameLimit());
         }
+        if (repos != null && !dirname.equals(stored)) repos.downloads().putDirname(info.gid, dirname);
         StorageRef parent = storage.downloadDir();
         storage.ensureDirectory(parent);
         return parent.child(dirname);
+    }
+
+    // The old generator stored its name before Windows had accepted the path.
+    // Keep legal legacy names even when they exceed today's conservative budget.
+    private static String usableName(String name, Storage storage, long gid) {
+        if (name != null && name.startsWith(gid + "-") && !name.contains("/") && !name.contains("\\")
+                && (name.length() > 255 || name.endsWith(".") || name.endsWith(" ")
+                || INVALID_FILENAME.matcher(name).find())) {
+            return sanitizeFilename(name, storage.galleryNameLimit());
+        }
+        return name;
     }
 
     synchronized void stageIn(StorageRef directory) {
@@ -109,13 +121,25 @@ public final class SpiderDen {
     }
 
     public static String sanitizeFilename(String name) {
-        if (name == null) {
-            return "unknown";
-        }
+        return sanitizeFilename(name, 120);
+    }
+
+    private static String sanitizeFilename(String name, int limit) {
+        if (name == null) return "unknown";
         String sanitized = INVALID_FILENAME.matcher(name).replaceAll("_").trim();
-        if (sanitized.replace("_", "").trim().isEmpty()) {
-            return "unknown";
+        if (DEVICE_NAME.matcher(sanitized).find()) sanitized = "_" + sanitized;
+        // Also respect a 255-byte component on UTF-8 volumes shared with Android.
+        int end = 0;
+        int bytes = 0;
+        while (end < sanitized.length()) {
+            int cp = sanitized.codePointAt(end);
+            int next = end + Character.charCount(cp);
+            bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+            if (next > limit || bytes > 255) break;
+            end = next;
         }
-        return sanitized;
+        while (end > 0 && (sanitized.charAt(end - 1) == '.' || sanitized.charAt(end - 1) == ' ')) end--;
+        String result = sanitized.substring(0, end);
+        return result.replace("_", "").isBlank() ? "unknown" : result;
     }
 }

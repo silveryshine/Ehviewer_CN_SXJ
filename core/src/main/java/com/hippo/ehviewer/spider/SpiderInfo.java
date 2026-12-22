@@ -20,6 +20,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Set;
 
 /**
  * .ehviewer 文件（core 版）：版本头 + 每页 pToken。
@@ -38,6 +41,14 @@ public class SpiderInfo {
     private static final int MAX_SPIDER_INFO_HEADER_LINE = 8192;
     private static final int MAX_PTOKEN_FILE_LINE = 2048;
     private static final int MAX_STORED_PTOKEN_CHARS = 1024;
+    private static final Object[] FILE_LOCKS = new Object[64];
+    static {
+        Arrays.setAll(FILE_LOCKS, ignored -> new Object());
+    }
+
+    private static Object fileLock(long gid) {
+        return FILE_LOCKS[Math.floorMod(Long.hashCode(gid), FILE_LOCKS.length)];
+    }
 
     public int startPage = 0;
     public long gid = -1;
@@ -214,10 +225,17 @@ public class SpiderInfo {
         return 1;
     }
 
-    public void write(OutputStream os) {
-        OutputStreamWriter writer = null;
-        try {
-            writer = new OutputStreamWriter(os);
+    private void validateHeader() throws IOException {
+        if (gid < 0 || pages <= 0 || pages > MAX_SPIDER_INFO_PAGES || token == null ||
+                token.isBlank() || token.length() > MAX_SPIDER_INFO_HEADER_LINE ||
+                !token.chars().allMatch(c -> c >= 33 && c <= 126)) {
+            throw new IOException("Invalid .ehviewer header for gallery " + gid);
+        }
+    }
+
+    public void write(OutputStream os) throws IOException {
+        validateHeader();
+        try (OutputStreamWriter writer = new OutputStreamWriter(os, StandardCharsets.US_ASCII)) {
             writer.write(VERSION_STR);
             writer.write(Integer.toString(VERSION));
             writer.write("\n");
@@ -236,11 +254,16 @@ public class SpiderInfo {
             writer.write(Integer.toString(pages));
             writer.write("\n");
             if (pTokenMap != null) {
-                for (int i = 0; i < pTokenMap.size(); i++) {
-                    int key = pTokenMap.keyAt(i);
-                    String value = pTokenMap.valueAt(i);
+                for (var entry : pTokenMap.entries()) {
+                    int key = entry.getKey();
+                    String value = entry.getValue();
                     if (TOKEN_FAILED.equals(value) || Strings.isEmpty(value)) {
                         continue;
+                    }
+                    if (key < 0 || key >= pages) continue;
+                    if (value.length() > MAX_STORED_PTOKEN_CHARS ||
+                            !value.chars().allMatch(c -> c >= 33 && c <= 126)) {
+                        throw new IOException("Invalid page token at index " + key);
                     }
                     writer.write(Integer.toString(key));
                     writer.write(" ");
@@ -248,12 +271,6 @@ public class SpiderInfo {
                     writer.write("\n");
                 }
             }
-            writer.flush();
-        } catch (IOException e) {
-            // Ignore
-        } finally {
-            IOUtils.closeQuietly(writer);
-            IOUtils.closeQuietly(os);
         }
     }
 
@@ -266,17 +283,54 @@ public class SpiderInfo {
         this.previewPages = newInfo.previewPages;
     }
 
-    public synchronized void writeNewSpiderInfoToLocal(SpiderDen spiderDen) {
-        StorageRef downloadDir = spiderDen.getDownloadDir();
-        if (downloadDir == null) {
-            return;
+    // A reader and a downloader may both hold snapshots. Merge under the same
+    // per-gallery lock and never replace an unreadable or unrelated metadata file.
+    public void writeNewSpiderInfoToLocal(SpiderDen spiderDen) throws IOException {
+        writeNewSpiderInfoToLocal(spiderDen, null);
+    }
+
+    void writeNewSpiderInfoToLocal(SpiderDen spiderDen, Set<Integer> updatedPages) throws IOException {
+        validateHeader();
+        StorageRef file = spiderDen.getDownloadDir().child(SPIDER_INFO_FILENAME);
+        synchronized (fileLock(gid)) {
+            SpiderInfo disk = readExisting(file, gid, token);
+            if (disk != null) {
+                startPage = disk.startPage;
+                if (pTokenMap == null) pTokenMap = new SparseArray<>();
+                for (var entry : disk.pTokenMap.entries()) {
+                    String value = pTokenMap.get(entry.getKey());
+                    if ((updatedPages != null && !updatedPages.contains(entry.getKey()))
+                            || Strings.isEmpty(value) || TOKEN_FAILED.equals(value)) {
+                        pTokenMap.put(entry.getKey(), entry.getValue());
+                    }
+                }
+            }
+            file.writeMetadataAtomically(this::write);
         }
-        StorageRef file = downloadDir.child(SPIDER_INFO_FILENAME);
-        try {
-            write(file.openOutputStream());
-        } catch (Throwable e) {
-            Logs.e(TAG, "Can't write spider info", e);
+    }
+
+    public static void saveProgress(StorageRef file, GalleryInfo gallery, int index) throws IOException {
+        synchronized (fileLock(gallery.gid)) {
+            SpiderInfo info = readExisting(file, gallery.gid, gallery.token);
+            if (info == null) {
+                info = new SpiderInfo();
+                info.gid = gallery.gid;
+                info.token = gallery.token;
+                info.pages = gallery.pages;
+            }
+            info.startPage = index;
+            info.validateHeader();
+            file.writeMetadataAtomically(info::write);
         }
+    }
+
+    private static SpiderInfo readExisting(StorageRef file, long gid, String token) throws IOException {
+        if (!file.exists()) return null;
+        SpiderInfo disk = read(file);
+        if (disk == null || disk.gid != gid || (token != null && !token.equals(disk.token))) {
+            throw new IOException("Cannot safely update .ehviewer for gallery " + gid);
+        }
+        return disk;
     }
 
     public static SpiderInfo getSpiderInfo(GalleryInfo info) {
@@ -290,7 +344,7 @@ public class SpiderInfo {
         if (storage == null) return null;
         StorageRef dir = SpiderDen.getGalleryDownloadDir(storage, info);
         if (dir != null && dir.isDirectory()) {
-            SpiderInfo spiderInfo = SpiderInfo.readHeader(dir.child(SPIDER_INFO_FILENAME));
+            SpiderInfo spiderInfo = SpiderInfo.read(dir.child(SPIDER_INFO_FILENAME));
             if (spiderInfo != null && spiderInfo.gid == info.gid
                     && spiderInfo.token != null && spiderInfo.token.equals(info.token)) {
                 return spiderInfo;

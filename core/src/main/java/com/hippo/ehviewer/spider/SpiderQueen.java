@@ -16,6 +16,10 @@ import com.hippo.ehviewer.core.util.MimeTypes;
 import com.hippo.ehviewer.core.util.SparseArray;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -81,6 +85,8 @@ public final class SpiderQueen implements AutoCloseable {
     private final int mThreads;
 
     private volatile SpiderInfo mSpiderInfo;
+    private boolean mMetadataDirty;
+    private final Set<Integer> mUpdatedPages = new HashSet<>();
     private volatile int mPages;
 
     public SpiderQueen(Storage storage, GalleryInfo galleryInfo, OkHttpClient httpClient) {
@@ -136,23 +142,24 @@ public final class SpiderQueen implements AutoCloseable {
 
     public void setDetail(GalleryDetail detail) {
         synchronized (mLock) {
-            if (detail.pages > 0) {
-                mPages = detail.pages;
-            }
+            int pages = detail.pages > 0 ? detail.pages : detail.SpiderInfoPages;
+            if (pages > 0) mPages = pages;
             SpiderInfo info = getSpiderInfoLocked();
-            if (info.pages <= 0) {
+            if (info.pages < mPages) {
                 info.pages = mPages;
             }
             SpiderInfo preview = SpiderInfo.getSpiderInfo(detail);
             if (preview != null && preview.pTokenMap != null) {
-                for (int i = 0; i < preview.pTokenMap.size(); i++) {
-                    int key = preview.pTokenMap.keyAt(i);
-                    String value = preview.pTokenMap.valueAt(i);
-                    if (isValidPToken(value)) {
+                for (var entry : preview.pTokenMap.entries()) {
+                    int key = entry.getKey();
+                    String value = entry.getValue();
+                    if (isValidPToken(value) && key >= 0 && key < info.pages) {
                         info.pTokenMap.put(key, value);
+                        mUpdatedPages.add(key);
                     }
                 }
             }
+            mMetadataDirty = true;
             persistLocked();
         }
     }
@@ -200,13 +207,15 @@ public final class SpiderQueen implements AutoCloseable {
             }
         }
         String pToken = ensurePToken(index);
-        String pageUrl = EhUrl.getPageUrl(mGalleryInfo.gid, index, pToken);
+        String baseUrl = EhUrl.getPageUrl(mGalleryInfo.gid, index, pToken);
+        String pageUrl = baseUrl;
 
-        boolean sourceReloaded = false;
-        Throwable lastError = null;
+        Set<String> usedKeys = new LinkedHashSet<>();
+        List<Exception> failures = new ArrayList<>();
         for (int round = 0; round < 3; round++) {
             checkCancelled();
             GalleryPageParser.Result result = mFetcher.fetchPage(pageUrl, mGalleryInfo.gid, mGalleryInfo.token);
+            checkCancelled();
             if (is509(result.imageUrl)) {
                 throw new Image509Exception();
             }
@@ -219,14 +228,14 @@ public final class SpiderQueen implements AutoCloseable {
                 addCandidate(candidates, result.imageUrl);
                 addCandidate(candidates, result.originImageUrl);
             }
-            PageData bytes = tryCandidates(candidates, pageUrl, index, result.originImageUrl);
+            PageData bytes = tryCandidates(candidates, pageUrl, index, result.originImageUrl, failures);
             if (bytes != null) {
                 return bytes;
             }
 
-            if (!sourceReloaded && result.skipHathKey != null && !result.skipHathKey.isEmpty()) {
-                sourceReloaded = true;
-                pageUrl = appendNl(pageUrl, result.skipHathKey);
+            // Keep the last round available for API fallback, even if HTML offers another key.
+            if (round < 2 && newKey(usedKeys, result.skipHathKey)) {
+                pageUrl = appendNl(baseUrl, result.skipHathKey);
                 continue;
             }
 
@@ -235,6 +244,7 @@ public final class SpiderQueen implements AutoCloseable {
                 checkCancelled();
                 GalleryPageApiParser.Result api = mFetcher.fetchPageApi(
                         mGalleryInfo.gid, index, pToken, result.showKey, previousPToken);
+                checkCancelled();
                 if (is509(api.imageUrl)) {
                     throw new Image509Exception();
                 }
@@ -247,20 +257,20 @@ public final class SpiderQueen implements AutoCloseable {
                     addCandidate(candidates, api.originImageUrl);
                 }
                 addCandidate(candidates, api.otherImageUrl);
-                bytes = tryCandidates(candidates, pageUrl, index, api.originImageUrl);
+                bytes = tryCandidates(candidates, pageUrl, index, api.originImageUrl, failures);
                 if (bytes != null) {
                     return bytes;
                 }
-                if (api.skipHathKey != null && !api.skipHathKey.isEmpty()) {
-                    pageUrl = appendNl(pageUrl, api.skipHathKey);
+                if (round < 2 && newKey(usedKeys, api.skipHathKey)) {
+                    pageUrl = appendNl(baseUrl, api.skipHathKey);
+                    continue;
                 }
             }
             break;
         }
 
-        if (lastError != null) {
-            throw lastError;
-        }
+        checkCancelled();
+        if (!failures.isEmpty()) throw failures.get(failures.size() - 1);
         throw new ParseException("Can't get image for page " + index, null);
     }
 
@@ -268,18 +278,22 @@ public final class SpiderQueen implements AutoCloseable {
         if (isCancelled()) throw new java.util.concurrent.CancellationException("Spider closed");
     }
 
-    private PageData tryCandidates(Set<String> candidates, String referer, int index, String originUrl) throws Throwable {
+    private PageData tryCandidates(Set<String> candidates, String referer, int index, String originUrl,
+                                   List<Exception> failures) throws Throwable {
         for (String candidate : candidates) {
             checkCancelled();
             boolean origin = candidate.equals(originUrl);
             if (mStaging && origin != mDownloadOriginImage) continue;
             try {
                 byte[] bytes = mFetcher.fetchImage(candidate, referer);
+                checkCancelled();
                 if (bytes != null) return new PageData(bytes, origin);
-            } catch (Image509Exception e) {
+            } catch (Image509Exception | java.util.concurrent.CancellationException | InterruptedException e) {
                 throw e;
-            } catch (Throwable e) {
-                Logs.w(TAG, "Image candidate failed: " + candidate + " page=" + index, e);
+            } catch (Exception e) {
+                checkCancelled();
+                failures.add(e);
+                Logs.w(TAG, "Image candidate failed for page " + index, e);
             }
         }
         return null;
@@ -408,13 +422,15 @@ public final class SpiderQueen implements AutoCloseable {
                     List<String> pTokenList = mFetcher.fetchPTokens(url, referer);
                     for (int i = 0; i < pTokenList.size(); i++) {
                         String token = pTokenList.get(i);
-                        if (isValidPToken(token) && info.pTokenMap.get(i) == null) {
+                        if (isValidPToken(token) && !isValidPToken(info.pTokenMap.get(i))) {
                             info.pTokenMap.put(i, token);
+                            mUpdatedPages.add(i);
                         }
                     }
                     if (info.pages <= 0 && mPages > 0) {
                         info.pages = mPages;
                     }
+                    mMetadataDirty = true;
                     persistLocked();
                 } catch (Throwable e) {
                     Logs.w(TAG, "Can't get pToken from multi page viewer", e);
@@ -464,17 +480,19 @@ public final class SpiderQueen implements AutoCloseable {
                 break;
             }
         }
+        mMetadataDirty = true;
         persistLocked();
     }
 
-    private static void mergePreview(SpiderInfo info, PreviewSet previewSet) {
+    private void mergePreview(SpiderInfo info, PreviewSet previewSet) {
         if (previewSet == null) {
             return;
         }
         for (int i = 0; i < previewSet.size(); i++) {
             GalleryPageUrlParser.Result result = GalleryPageUrlParser.parse(previewSet.getPageUrlAt(i));
-            if (result != null && isValidPToken(result.pToken)) {
+            if (result != null && result.gid == info.gid && result.page < info.pages && isValidPToken(result.pToken)) {
                 info.pTokenMap.put(result.page, result.pToken);
+                mUpdatedPages.add(result.page);
             }
         }
     }
@@ -499,8 +517,9 @@ public final class SpiderQueen implements AutoCloseable {
             info.pages = mPages;
             info.pTokenMap = new SparseArray<>(Math.max(mPages, 0));
         }
-        if (info.pages <= 0 && mPages > 0) {
+        if (mPages > 0 && info.pages < mPages) {
             info.pages = mPages;
+            mMetadataDirty = true;
         }
         if (info.pTokenMap == null) {
             info.pTokenMap = new SparseArray<>(0);
@@ -516,8 +535,14 @@ public final class SpiderQueen implements AutoCloseable {
     }
 
     private void persistLocked() {
-        if (!mStaging && !isCancelled() && mSpiderInfo != null) {
-            mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen);
+        if (!mStaging && !isCancelled() && mMetadataDirty && mSpiderInfo != null && mStorage != null) {
+            try {
+                mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen, mUpdatedPages);
+                mUpdatedPages.clear();
+                mMetadataDirty = false;
+            } catch (IOException e) {
+                Logs.w(TAG, "Failed to save .ehviewer for gallery " + mGalleryInfo.gid, e);
+            }
         }
     }
 
@@ -527,8 +552,12 @@ public final class SpiderQueen implements AutoCloseable {
         }
     }
 
+    private static boolean newKey(Set<String> used, String key) {
+        return key != null && !key.isBlank() && used.add(key);
+    }
+
     private static String appendNl(String url, String skipHathKey) {
-        return url + (url.contains("?") ? "&" : "?") + "nl=" + skipHathKey;
+        return url + (url.contains("?") ? "&" : "?") + "nl=" + URLEncoder.encode(skipHathKey, StandardCharsets.UTF_8);
     }
 
     private static boolean isValidPToken(String token) {

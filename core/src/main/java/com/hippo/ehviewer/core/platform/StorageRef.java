@@ -26,6 +26,13 @@ public interface StorageRef {
 
     OutputStream openOutputStream() throws IOException;
 
+    interface MetadataWriter {
+        void write(OutputStream stream) throws IOException;
+    }
+
+    /** Publish only after the writer and the temporary stream close successfully. */
+    void writeMetadataAtomically(MetadataWriter writer) throws IOException;
+
     /** True only for a complete local image, not a partial download. */
     boolean isCompleteImage();
 

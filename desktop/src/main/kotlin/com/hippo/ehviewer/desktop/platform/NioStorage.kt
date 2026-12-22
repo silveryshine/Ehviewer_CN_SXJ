@@ -39,6 +39,9 @@ class NioStorageRef(val path: Path) : StorageRef {
     override fun writeImageAtomically(data: ByteArray, cancelled: BooleanSupplier, commit: StorageRef.ImageCommit) =
         PageImages.publish(path, data, cancelled, commit)
 
+    override fun writeMetadataAtomically(writer: StorageRef.MetadataWriter) =
+        writeAtomically(path, write = writer::write)
+
     override fun openOutputStream(): OutputStream {
         path.parent?.let { Files.createDirectories(it) }
         return Files.newOutputStream(path)
@@ -56,6 +59,10 @@ class NioStorage(val downloadDirectory: Path) : Storage {
     override fun resolve(path: String): StorageRef = NioStorageRef(Paths.get(path))
 
     override fun downloadDir(): StorageRef = NioStorageRef(downloadDirectory)
+
+    // Leave space for the replacement workspace, page number and unique .part suffix.
+    override fun galleryNameLimit(): Int =
+        (259 - downloadDirectory.toAbsolutePath().normalize().toString().length - 100).coerceIn(21, 120)
 
     override fun ensureDirectory(dir: StorageRef): Boolean {
         val path = (dir as? NioStorageRef)?.path ?: return false

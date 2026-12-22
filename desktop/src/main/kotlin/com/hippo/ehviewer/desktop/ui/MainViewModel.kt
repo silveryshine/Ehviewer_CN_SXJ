@@ -30,7 +30,6 @@ import com.hippo.ehviewer.client.exception.Image509Exception
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.core.platform.StorageRef
 import com.hippo.ehviewer.core.util.Pair
-import com.hippo.ehviewer.core.util.SparseArray
 import com.hippo.ehviewer.core.search.AdvanceSearch
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.DownloadLabel
@@ -1914,23 +1913,9 @@ class MainViewModel {
         try {
             val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return
             val file = dir.child(SpiderInfo.SPIDER_INFO_FILENAME)
-            val spider = if (file.exists()) {
-                SpiderInfo.read(file) ?: return
-            } else {
-                SpiderInfo().apply {
-                    gid = info.gid
-                    token = info.token
-                    pages = info.pages
-                    pTokenMap = SparseArray(0)
-                }
-            }
-            if (spider.pages <= 0) {
-                spider.pages = info.pages
-            }
-            spider.startPage = index
-            spider.writeNewSpiderInfoToLocal(SpiderDen(platform.storage(), info))
+            SpiderInfo.saveProgress(file, info, index)
         } catch (e: Exception) {
-            // progress persistence must not break reading
+            logger.warn("无法保存画廊 {} 的 .ehviewer 阅读进度", info.gid, e)
         }
     }
 

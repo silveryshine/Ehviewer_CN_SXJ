@@ -1,5 +1,7 @@
 package com.hippo.ehviewer.core.util;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.TreeMap;
 
 /**
@@ -34,6 +36,11 @@ public final class SparseArray<V> {
 
     public int size() {
         return map.size();
+    }
+
+    /** Ordered iteration without rebuilding the full key array for every entry. */
+    public Iterable<Map.Entry<Integer, V>> entries() {
+        return Collections.unmodifiableMap(map).entrySet();
     }
 
     public int keyAt(int index) {

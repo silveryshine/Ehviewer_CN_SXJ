@@ -24,12 +24,13 @@
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
 | 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
 | 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
-| 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分也已完成，按一项计入待办） |
-| 待修复或防御性加固 | 11 | B08、B09、H02、M01、M03、M05、M06（画廊元数据）、M10、L05、L06、F01 |
+| 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分随第 6 批合并计数） |
+| 图片下载与 Spider 元数据已修复，保留回归 | 4 | M06、H02、M05、M03 |
+| 待修复或防御性加固 | 7 | B08、B09、M01、M10、L05、L06、F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前五批已完成，下一步处理第 6 批图片下载与 Spider 元数据。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前六批已完成，下一步处理第 7 批本地库与界面状态（L05、B08、B09）。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -470,7 +471,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 **建议修复**　`PropertiesKeyValueStore.kt` 和 `SpiderInfo.java` 写前校验，使用唯一临时文件，关闭成功后安全替换，写入异常不能被吞掉后继续发布。
 
 - [x] **验收 M06（设置）**　模拟写入、关闭、替换失败和强杀，确认旧文件可读，内存不保留失败值。
-- [ ] **验收 M06（画廊元数据）**　第 6 批处理 `.ehviewer`，模拟空 token、写入失败和强杀，旧文件仍能完整读取。
+- [x] **验收 M06（画廊元数据）**　第 6 批处理 `.ehviewer`，模拟空 token、写入失败和强杀，旧文件仍能完整读取。
 
 ### 第 5 批修复结果
 
@@ -491,7 +492,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`SpiderInfo.getSpiderInfo(GalleryInfo)` 为下载读取完整 Token，扫描仍可只读头。
 
-- [ ] **验收 H02**　预置多页 Token 后加载、合并部分预览、保存并重开，未覆盖的 Token 仍在，不重复请求已有页 Token。
+- [x] **验收 H02**　预置多页 Token 后加载、合并部分预览、保存并重开，未覆盖的 Token 仍在，不重复请求已有页 Token。
 
 ### M05 · P1　画廊标题含控制字符、末尾句点或过长时，Windows 可能无法创建下载目录
 
@@ -503,7 +504,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`SpiderDen.java` 处理控制字符、尾点和长度，保留 gid，优先沿用已记录的合法目录名。
 
-- [ ] **验收 M05**　验证长标题、特殊字符和既有目录均可继续下载。
+- [x] **验收 M05**　验证长标题、特殊字符和既有目录均可继续下载。
 
 目录与设置回归入口为 `DesktopDataDirectoryMigrationTest`、`DownloadDirectorySwitchTest` 和 `PropertiesKeyValueStoreTest`。画廊元数据与文件名回归入口为 `SpiderInfoTest`、`SpiderDenTest`。
 
@@ -514,8 +515,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 | F02 | A、B 各放同 gid 不同内容的样本，在 A 创建引擎后切到 B，复用运行中的下载服务 | 同时核对两边的文件及元数据。只断言重下没有抛异常会漏掉误写 A 的情况 |
 | B05 | 在临时源目录准备库、Cookie、设置、标签。让 `backupTo` 成功后在复制 Cookie 时失败，修复故障再向同一目标迁移 | 基线只判断 `ehviewer.db` 存在，第二次直接复用半成品。校验目录指针只在完整成功后更新。无迁移标记的已有库不得按半成品删除。暂停下载与 `pendingInstall()` 是两种状态 |
 | H06 | 调用三参数 `switchDesktopDataDirectory`，target 为当前目录，下载路径 A 改 B。用运行中的 `settings()` 写入无关设置，再重新打开文件 | 仅检查刚修改后的磁盘值会漏报。直接调用 `updateDownloadDirectory` 还会立即换掉 storage，需核对运行任务行为 |
-| M06 | 使用有效旧文件，分别在写入、关闭、替换阶段注入异常，再重开解析 | `SpiderInfo.write(OutputStream)` 内部捕获 IOException，外层必须能知道写入失败。空 token 应在打开输出流前处理 |
-| H02 | 用项目已有合法 Token 样本写入至少两页，重建 Queen，调用 `setDetail` 只提供一页预览，再用 `SpiderInfo.read` 检查另一页 | `getSpiderInfo(GalleryInfo)` 当前走 `readHeader`，不要误改 `GalleryDetail` 重载或扩大扫描开销 |
+| M06 | 使用有效旧文件，分别在写入、关闭、替换阶段注入异常，再重开解析 | `SpiderInfo.write(OutputStream)` 修复前在内部捕获 IOException，外层必须能知道写入失败。空 token 应在打开输出流前处理 |
+| H02 | 用项目已有合法 Token 样本写入至少两页，重建 Queen，调用 `setDetail` 只提供一页预览，再用 `SpiderInfo.read` 检查另一页 | `getSpiderInfo(GalleryInfo)` 修复前走 `readHeader`，不要误改 `GalleryDetail` 重载或扩大扫描开销 |
 | M05 | 用内部控制字符、结尾多个点、长中文及 emoji 标题创建目录，再用旧 dirname 映射打开已下载画廊 | 保留 gid 前缀和完整字符，为页名与临时目录预留路径空间。已有合法映射不得因标题变化而失效 |
 
 ## 网络请求与界面状态
@@ -530,7 +531,16 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`SpiderQueen.fetchPageBytes` 对 API 返回的有效换源键继续有限重试，避免重复追加参数，保留真实异常和取消语义。
 
-- [ ] **验收 M03**　验证网页换源、仅 API 换源、全部失败与取消四条路径。
+- [x] **验收 M03**　验证网页换源、仅 API 换源、全部失败与取消四条路径。
+
+### 第 6 批修复结果
+
+- **M06 画廊元数据**　`SpiderInfo` 写入前校验文件头，写入与关闭异常向调用方传递。桌面端使用同目录唯一临时文件，成功关闭后原子替换 `.ehviewer`。无法读取、无法识别或属于其他画廊的文件保留原样。强杀可能留下未发布的临时文件，读取时只认正式文件。
+- **H02**　下载和续传加载完整页 Token，读取进度仍使用 `readHeader`。同一进程中，阅读进度和下载元数据按 gid 加锁合并。每个 SpiderQueen 只覆盖自己更新的页，保留磁盘上的最新进度和其他页 Token。未变化的元数据不再随每张图片重复写盘。已被旧版本清掉的 Token 仍需联网补取。
+- **M05**　生成目录名时处理控制字符、保留设备名、尾点和空格，按 Unicode 码点截断，保留 gid。新名称最多 120 个 UTF-16 单元和 255 个 UTF-8 字节，按下载根路径长度给暂存和重下预留空间。合法的历史映射继续使用，明显不合法的旧 gid 前缀目录名在下载时修正，不搬迁已有文件。
+- **M03**　网页和 API 返回的换源键共用去重集合。每次从原始页面 URL 生成单个编码后的 `nl` 参数，每次取图最多请求三轮页面。候选全部失败时保留最近的真实异常，取消和 509 退出换源流程，509 仍由下载层退避处理。
+
+新增 13 项测试。Core 88 项、Desktop 157 项全部通过，无跳过。验证了多会话交错写入、Windows 文件占用、独立 JVM 强杀、长目录名和换源边界。网络路径使用 PageFetcher 替身，未访问真实站点或手动操作客户端。
 
 ### B08 · P1　快速切换搜索或画廊详情时，较晚返回的旧请求可能覆盖当前页面或混入旧分页
 
@@ -651,6 +661,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*RedownloadTest" --tests "*ArchiveInstallerTest" --configure-on-demand
 # H03、M02、M04、M03、H02、M05 和重下相关的核心回归
 .\gradlew.bat :core:test --tests "*DownloadEngineTest" --tests "*SpiderQueen*Test" --tests "*SpiderInfoTest" --tests "*SpiderDenTest" --configure-on-demand
+# M06 画廊元数据、H02、M05 桌面文件回归
+.\gradlew.bat :desktop:test --tests "*SpiderMetadataTest" --configure-on-demand
 # M06 设置、H06、F02、B05
 .\gradlew.bat :desktop:test --tests "*DownloadDirectorySwitchTest" --tests "*PropertiesKeyValueStoreTest" --tests "*DesktopDataDirectoryMigrationTest" --configure-on-demand
 # 目录选择、阅读缓存及阅读会话回归
@@ -683,7 +695,11 @@ fun filterIdSurvivesReloadAndUpdate() {
 | M04 | 本轮工作区 | 重复入队，旧回调覆盖新状态 | `queueIsUniqueAcrossPauseResumeEnqueueAndRestore`、`rapidResumeDoesNotReviveCancelledAttempt` 通过 | 覆盖排序、重复恢复和连续 10 次暂停恢复 |
 | B06 | 本轮工作区 | 先删除旧文件，写入失败可能丢失原画廊 | `RedownloadTest`、`processDeathDuringRedownloadRestoresBothOriginals` 通过 | 覆盖旧写入迟到、文件占用、断网、取消、写入失败、事务冲突、提交失败与替换中强杀 |
 | B10 | 本轮工作区 | 补全入队即改写整本档位 | `repairOneOfHundredPersistsMixedModeAcrossRestart` 等通过 | 覆盖同档、混合、全部缺页、部分失败、回退来源、重启续传和重下方向 |
-| M06（设置） | 本轮工作区 | 覆盖写盘失败，失败值仍留在内存 | `PropertiesKeyValueStoreTest` 写入、关闭、替换异常和强杀用例通过 | 画廊元数据留到第 6 批 |
+| M06（设置） | 本轮工作区 | 覆盖写盘失败，失败值仍留在内存 | `PropertiesKeyValueStoreTest` 写入、关闭、替换异常和强杀用例通过 | 画廊元数据见第 6 批记录 |
 | H06 | 本轮工作区 | 保存其他设置后下载路径回退 | `sameDirectoryKeepsNextLaunchPathAcrossOtherWrites`、`pointerFailureRestoresLiveAndPersistedSetting` 通过 | 保持重启生效 |
 | F02 | 本轮工作区 | 引擎和重下根路径仍指向旧目录 | `DownloadDirectorySwitchTest` 三项通过 | 覆盖普通下载、补全、两个重下入口、暂停及入队并发 |
 | B05 | 本轮工作区 | 迁移半成品误判为已有库 | `DesktopDataDirectoryMigrationTest` 中断重试、已有库冲突与归档互斥用例通过 | 保留旧目录，迁移不会复制进行中或暂停的归档 |
+| M06（画廊元数据） | 本轮工作区 | 直接覆写及忽略写入异常可能清空文件 | `SpiderInfoTest`、`SpiderMetadataTest` 通过 | 覆盖无效头、写入和关闭失败、Windows 占用、强杀 |
+| H02 | 本轮工作区 | 续传和部分预览覆盖未加载的 Token | `partialPreviewKeepsOtherTokensAcrossRestart`、`concurrentPreviewsOnlyReplaceTheirOwnTokens` 通过 | 覆盖重开免查 MPV、交错更新和阅读进度 |
+| M05 | 本轮工作区 | 控制字符、尾点或过长标题导致建目录失败 | `SpiderDenTest`、`longTitleFitsStagingAndExistingMappingStillWins` 通过 | 保留合法旧映射，验证真实暂存文件创建 |
+| M03 | 本轮工作区 | API 换源键未生效且真实异常被掩盖 | `SpiderQueenConcurrencyTest` 通过 | 网页及 API 换源、重复键、轮次上限、异常、取消和 509 |

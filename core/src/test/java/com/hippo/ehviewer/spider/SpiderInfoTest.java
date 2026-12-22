@@ -15,7 +15,7 @@ import static org.junit.Assert.assertTrue;
 public class SpiderInfoTest {
 
     @Test
-    public void roundTripsHeaderAndPTokens() {
+    public void roundTripsHeaderAndPTokens() throws java.io.IOException {
         SpiderInfo info = new SpiderInfo();
         info.startPage = 5;
         info.gid = 123456L;
@@ -43,7 +43,7 @@ public class SpiderInfoTest {
     }
 
     @Test
-    public void readHeaderSkipsPTokens() {
+    public void readHeaderSkipsPTokens() throws java.io.IOException {
         SpiderInfo info = new SpiderInfo();
         info.gid = 1L;
         info.token = "t";
@@ -58,6 +58,26 @@ public class SpiderInfoTest {
         assertEquals(1L, header.gid);
         assertEquals(2, header.pages);
         assertEquals(0, header.pTokenMap.size());
+    }
+
+    @Test
+    public void writeAndCloseFailuresReachCaller() {
+        SpiderInfo info = new SpiderInfo();
+        info.gid = 1;
+        info.token = "abcdef1234";
+        info.pages = 1;
+        for (boolean failClose : new boolean[]{false, true}) {
+            java.io.IOException failure = org.junit.Assert.assertThrows(java.io.IOException.class,
+                    () -> info.write(new java.io.OutputStream() {
+                        public void write(int b) throws java.io.IOException {
+                            if (!failClose) throw new java.io.IOException("write");
+                        }
+                        public void close() throws java.io.IOException {
+                            if (failClose) throw new java.io.IOException("close");
+                        }
+                    }));
+            assertEquals(failClose ? "close" : "write", failure.getMessage());
+        }
     }
 
     @Test

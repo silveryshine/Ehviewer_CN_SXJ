@@ -815,6 +815,14 @@ public class DownloadEngineTest {
         }
 
         @Override
+        public void writeMetadataAtomically(MetadataWriter writer) throws IOException {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            writer.write(buffer);
+            data = buffer.toByteArray();
+            exists = true;
+        }
+
+        @Override
         public OutputStream openOutputStream() {
             return new ByteArrayOutputStream() {
                 @Override

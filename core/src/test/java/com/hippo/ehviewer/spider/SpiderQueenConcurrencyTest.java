@@ -1,6 +1,9 @@
 package com.hippo.ehviewer.spider;
 
 import com.hippo.ehviewer.client.data.GalleryInfo;
+import com.hippo.ehviewer.client.data.GalleryDetail;
+import com.hippo.ehviewer.client.data.LargePreviewSet;
+import com.hippo.ehviewer.client.exception.Image509Exception;
 import com.hippo.ehviewer.client.parser.GalleryPageApiParser;
 import com.hippo.ehviewer.client.parser.GalleryPageParser;
 import com.hippo.ehviewer.core.platform.Storage;
@@ -20,6 +23,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class SpiderQueenConcurrencyTest {
@@ -108,6 +113,111 @@ public class SpiderQueenConcurrencyTest {
         assertTrue(fetcher.imageCalls.contains("https://api.example/img.jpg"));
     }
 
+    @Test
+    public void concurrentPreviewsOnlyReplaceTheirOwnTokens() throws IOException {
+        GalleryInfo gallery = info(2);
+        MemoryStorage storage = new MemoryStorage();
+        SpiderDen den = new SpiderDen(storage, gallery);
+        SpiderInfo saved = new SpiderInfo();
+        saved.gid = gallery.gid;
+        saved.token = gallery.token;
+        saved.pages = 2;
+        saved.pTokenMap = new com.hippo.ehviewer.core.util.SparseArray<>();
+        saved.pTokenMap.put(0, "0000000000");
+        saved.pTokenMap.put(1, "1111111111");
+        saved.writeNewSpiderInfoToLocal(den);
+        try (SpiderQueen first = new SpiderQueen(storage, gallery, new FakeFetcher(), 1);
+             SpiderQueen second = new SpiderQueen(storage, gallery, new FakeFetcher(), 1)) {
+            first.setDetail(preview(0, "2222222222"));
+            second.setDetail(preview(1, "3333333333"));
+            first.setDetail(preview(0, "4444444444"));
+        }
+        SpiderInfo result = SpiderInfo.read(den.getDownloadDir().child(SpiderInfo.SPIDER_INFO_FILENAME));
+        assertEquals("4444444444", result.pTokenMap.get(0));
+        assertEquals("3333333333", result.pTokenMap.get(1));
+    }
+
+    private static GalleryDetail preview(int index, String token) {
+        GalleryDetail detail = new GalleryDetail();
+        detail.gid = 123456L;
+        detail.token = "abcdef1234";
+        detail.SpiderInfoPages = detail.pages = 2;
+        LargePreviewSet previews = new LargePreviewSet();
+        previews.addItem(index, "cover", "https://e-hentai.org/s/" + token + "/123456-" + (index + 1));
+        detail.SpiderInfoPreviewSet = previews;
+        return detail;
+    }
+
+    @Test
+    public void partialPreviewKeepsOtherTokensAcrossRestart() throws Throwable {
+        GalleryInfo gallery = info(2);
+        MemoryStorage storage = new MemoryStorage();
+        SpiderDen den = new SpiderDen(storage, gallery);
+        SpiderInfo saved = new SpiderInfo();
+        saved.gid = gallery.gid;
+        saved.token = gallery.token;
+        saved.startPage = 1;
+        saved.pages = 2;
+        saved.pTokenMap = new com.hippo.ehviewer.core.util.SparseArray<>();
+        saved.pTokenMap.put(0, "0000000000");
+        saved.pTokenMap.put(1, "1111111111");
+        saved.writeNewSpiderInfoToLocal(den);
+        FakeFetcher fetcher = new FakeFetcher();
+        try (SpiderQueen queen = new SpiderQueen(storage, gallery, fetcher, 1)) {
+            queen.setDetail(preview(0, "2222222222"));
+        }
+        SpiderInfo reopened = SpiderInfo.read(den.getDownloadDir().child(SpiderInfo.SPIDER_INFO_FILENAME));
+        assertEquals(1, reopened.startPage);
+        assertEquals("2222222222", reopened.pTokenMap.get(0));
+        assertEquals("1111111111", reopened.pTokenMap.get(1));
+        try (SpiderQueen queen = new SpiderQueen(storage, gallery, fetcher, 1)) {
+            queen.fetchPageBytes(1);
+        }
+        assertEquals(0, fetcher.mpvCalls);
+        assertTrue(fetcher.pageCalls.get(0).contains("/1111111111/"));
+    }
+
+    @Test
+    public void apiReloadUsesOneEncodedKeyPerRequest() throws Throwable {
+        FakeFetcher fetcher = new FakeFetcher();
+        fetcher.pTokens.add("0000000000");
+        fetcher.apiFallback = true;
+        fetcher.reloadKeys = List.of("a+b&c", "second");
+        try (SpiderQueen queen = new SpiderQueen(new MemoryStorage(), info(1), fetcher, 1)) {
+            queen.fetchPageBytes(0);
+        }
+        String base = fetcher.pageCalls.get(0);
+        assertEquals(List.of(base, base + "?nl=a%2Bb%26c", base + "?nl=second"), fetcher.pageCalls);
+    }
+
+    @Test
+    public void duplicateAndDistinctKeysStopWithActualFailure() {
+        for (List<String> keys : List.of(List.of("a", "a"), List.of("a", "b", "c", "d"))) {
+            FakeFetcher fetcher = new FakeFetcher();
+            fetcher.pTokens.add("0000000000");
+            fetcher.apiFallback = true;
+            fetcher.reloadKeys = keys;
+            try (SpiderQueen queen = new SpiderQueen(new MemoryStorage(), info(1), fetcher, 1)) {
+                assertSame(fetcher.failure, assertThrows(IOException.class, () -> queen.fetchPageBytes(0)));
+            }
+            assertEquals(Math.min(3, keys.size()), fetcher.pageCalls.size());
+        }
+    }
+
+    @Test
+    public void cancellationAnd509StopBeforeChangingSource() {
+        for (Exception error : List.of(new java.util.concurrent.CancellationException(), new Image509Exception())) {
+            FakeFetcher fetcher = new FakeFetcher();
+            fetcher.pTokens.add("0000000000");
+            fetcher.sourceReload = true;
+            fetcher.failure = error;
+            try (SpiderQueen queen = new SpiderQueen(new MemoryStorage(), info(1), fetcher, 1)) {
+                assertSame(error, assertThrows(Exception.class, () -> queen.fetchPageBytes(0)));
+                assertEquals(1, fetcher.pageCalls.size());
+            }
+        }
+    }
+
     private static GalleryInfo info(int pages) {
         GalleryInfo info = new GalleryInfo();
         info.gid = 123456L;
@@ -133,9 +243,13 @@ public class SpiderQueenConcurrencyTest {
         final AtomicInteger maxActive = new AtomicInteger();
         volatile boolean sourceReload;
         volatile boolean apiFallback;
+        int mpvCalls;
+        Exception failure = new IOException("bad image");
+        List<String> reloadKeys = List.of();
 
         @Override
-        public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {            pageCalls.add(pageUrl);
+        public GalleryPageParser.Result fetchPage(String pageUrl, long gid, String galleryToken) {
+            pageCalls.add(pageUrl);
             GalleryPageParser.Result result = new GalleryPageParser.Result();
             if (sourceReload) {
                 if (pageCalls.size() == 1) {
@@ -162,6 +276,11 @@ public class SpiderQueenConcurrencyTest {
         public GalleryPageApiParser.Result fetchPageApi(long gid, int index, String pToken,
                                                         String showKey, String previousPToken) {
             GalleryPageApiParser.Result result = new GalleryPageApiParser.Result();
+            if (pageCalls.size() <= reloadKeys.size()) {
+                result.imageUrl = "https://api.example/bad.jpg";
+                result.skipHathKey = reloadKeys.get(pageCalls.size() - 1);
+                return result;
+            }
             result.otherImageUrl = "https://api.example/img.jpg";
             return result;
         }
@@ -170,7 +289,7 @@ public class SpiderQueenConcurrencyTest {
         public byte[] fetchImage(String imageUrl, String referer) throws Throwable {
             imageCalls.add(imageUrl);
             if (imageUrl.contains("bad")) {
-                throw new IOException("bad image");
+                throw failure;
             }
             int now = active.incrementAndGet();
             maxActive.accumulateAndGet(now, Math::max);
@@ -184,6 +303,7 @@ public class SpiderQueenConcurrencyTest {
 
         @Override
         public List<String> fetchPTokens(String url, String referer) {
+            mpvCalls++;
             return new ArrayList<>(pTokens);
         }
     }
@@ -245,7 +365,7 @@ public class SpiderQueenConcurrencyTest {
 
         @Override
         public boolean isDirectory() {
-            return directory;
+            return directory || !children.isEmpty();
         }
 
         @Override
@@ -282,6 +402,14 @@ public class SpiderQueenConcurrencyTest {
                     exists = true;
                 });
             }
+        }
+
+        @Override
+        public void writeMetadataAtomically(MetadataWriter writer) throws IOException {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            writer.write(buffer);
+            data = buffer.toByteArray();
+            exists = true;
         }
 
         @Override
