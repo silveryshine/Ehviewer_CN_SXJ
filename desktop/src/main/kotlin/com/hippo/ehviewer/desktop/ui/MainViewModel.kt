@@ -73,6 +73,8 @@ import java.util.ArrayList
 import java.util.Locale
 import java.io.FileOutputStream
 import kotlinx.coroutines.swing.Swing
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -298,8 +300,19 @@ class MainViewModel {
     private val detailLocalRequest = LatestRequest(scope)
     private val logger = LoggerFactory.getLogger("EhViewer.UI")
 
-    var route by mutableStateOf<Route>(Route.List)
-        private set
+    private var currentRoute by mutableStateOf<Route>(Route.List)
+    var route: Route
+        get() = currentRoute
+        private set(value) {
+            val previous = currentRoute
+            if (previous == Route.Watched && value != Route.Watched) subscriptions.leave()
+            currentRoute = value
+            if (value == Route.Watched) {
+                val returning = (previous is Route.Detail && detailBackRoute == Route.Watched) ||
+                    (previous is Route.Reader && previous.backRoute == Route.Watched)
+                subscriptions.enter(refresh = !returning)
+            }
+        }
 
     var listState by mutableStateOf(ListUiState())
         private set
@@ -363,11 +376,14 @@ class MainViewModel {
     var commentEditor by mutableStateOf<CommentEditorState?>(null)
         private set
 
-    var watchedState by mutableStateOf(WatchedUiState())
-        private set
-
-    var watchedMessage by mutableStateOf<String?>(null)
-        private set
+    private val subscriptions = WatchedController(
+        scope, CoreSettings::isLogin,
+        firstUrl = { ListUrlBuilder().apply { mode = ListUrlBuilder.MODE_SUBSCRIPTION }.build() },
+        tags = { request<UserTagList?>(EhClient.METHOD_GET_WATCHED, EhUrl.getMyTag())?.userTags.orEmpty() },
+        galleries = { url -> request<GalleryListParser.Result>(EhClient.METHOD_GET_GALLERY_LIST, url, 0) },
+    )
+    val watchedState get() = subscriptions.state
+    val watchedMessage get() = subscriptions.message
 
     var libraryDetailItem by mutableStateOf<LibraryItem?>(null)
         private set
@@ -431,6 +447,8 @@ class MainViewModel {
     private var libraryScanJob: Job? = null
     @Volatile
     private var libraryScanGeneration = 0L
+    private val labelEdits = Mutex()
+    private var labelRevision = 0L
     private var activeDownloadIds: Set<Long> = emptySet()
     private val downloadRefreshId = java.util.concurrent.atomic.AtomicLong()
     private var appliedDownloadRefresh = 0L // Swing thread only
@@ -680,67 +698,18 @@ class MainViewModel {
     fun loadWatched() {
         clearDetail()
         route = Route.Watched
-        if (!CoreSettings.isLogin()) {
-            watchedState = WatchedUiState(error = "未登录：请先在设置中登录")
-            return
-        }
-        watchedState = WatchedUiState(loading = true)
-        scope.launch { loadWatchedData(append = false) }
     }
 
-    fun loadMoreWatched() {
-        if (watchedState.nextHref == null || watchedState.loading) return
-        watchedState = watchedState.copy(loading = true)
-        scope.launch { loadWatchedData(append = true) }
-    }
-
-    private suspend fun loadWatchedData(append: Boolean) {
-        val url = if (append) {
-            watchedState.nextHref ?: return
-        } else {
-            ListUrlBuilder().apply { mode = ListUrlBuilder.MODE_SUBSCRIPTION }.build()
-        }
-        val tagsResult = if (append) {
-            null
-        } else {
-            runCatching {
-                request<UserTagList?>(EhClient.METHOD_GET_WATCHED, EhUrl.getMyTag())
-            }
-        }
-        val listResult = runCatching {
-            request<GalleryListParser.Result>(EhClient.METHOD_GET_GALLERY_LIST, url, 0)
-        }
-        withContext(Dispatchers.Swing) {
-            val result = listResult.getOrNull()
-            logger.info(
-                "watched loaded: tags={}, galleries={}, next={}, error={}",
-                tagsResult?.getOrNull()?.userTags?.size ?: 0,
-                result?.galleryInfoList?.size ?: 0,
-                result?.nextHref != null,
-                listResult.exceptionOrNull()?.message,
-            )
-            watchedState = watchedState.copy(
-                loading = false,
-                tags = if (append) watchedState.tags else (tagsResult?.getOrNull()?.userTags ?: emptyList()),
-                galleries = if (append) {
-                    watchedState.galleries + (result?.galleryInfoList ?: emptyList())
-                } else {
-                    result?.galleryInfoList ?: emptyList()
-                },
-                nextHref = result?.nextHref?.takeIf { it.isNotBlank() },
-                error = listResult.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
-            )
-        }
-    }
+    fun loadMoreWatched() = subscriptions.more()
 
     fun addWatchedTag(name: String, watched: Boolean, hidden: Boolean) {
         val clean = name.trim()
         if (clean.isEmpty()) {
-            watchedMessage = "标签名不能为空"
+            subscriptions.message = "标签名不能为空"
             return
         }
         if (!CoreSettings.isLogin()) {
-            watchedMessage = "请先登录"
+            subscriptions.message = "请先登录"
             return
         }
         val param = TagPushParam().apply {
@@ -750,21 +719,14 @@ class MainViewModel {
             tagWeightNew = 10
             userTagTarget = 0
         }
-        scope.launch {
-            val result = runCatching {
-                request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
-            }
-            watchedMessage = result.fold(
-                onSuccess = { "已添加标签：$clean" },
-                onFailure = { "添加失败：${it.message}" },
-            )
-            loadWatched()
+        subscriptions.changeTag("已添加标签：$clean", "添加失败") {
+            request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
         }
     }
 
     fun updateWatchedTag(tag: UserTag, watched: Boolean, hidden: Boolean) {
         if (!CoreSettings.isLogin()) {
-            watchedMessage = "请先登录"
+            subscriptions.message = "请先登录"
             return
         }
         val param = TagPushParam().apply {
@@ -775,36 +737,22 @@ class MainViewModel {
             tagWeightNew = tag.tagWeight
             userTagTarget = 0
         }
-        scope.launch {
-            val result = runCatching {
-                request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
-            }
-            watchedMessage = result.fold(
-                onSuccess = { "已更新标签：${tag.tagName}" },
-                onFailure = { "更新失败：${it.message}" },
-            )
-            loadWatched()
+        subscriptions.changeTag("已更新标签：${tag.tagName}", "更新失败") {
+            request<UserTagList?>(EhClient.METHOD_ADD_TAG, EhUrl.getMyTag(), param)
         }
     }
 
     fun deleteWatchedTag(tag: UserTag) {
         if (!CoreSettings.isLogin()) {
-            watchedMessage = "请先登录"
+            subscriptions.message = "请先登录"
             return
         }
-        scope.launch {
-            val result = runCatching {
-                request<UserTagList?>(
-                    EhClient.METHOD_DELETE_WATCHED,
-                    EhUrl.getMyTag(),
-                    tag,
-                )
-            }
-            watchedMessage = result.fold(
-                onSuccess = { "已删除标签：${tag.tagName}" },
-                onFailure = { "删除失败：${it.message}" },
+        subscriptions.changeTag("已删除标签：${tag.tagName}", "删除失败") {
+            request<UserTagList?>(
+                EhClient.METHOD_DELETE_WATCHED,
+                EhUrl.getMyTag(),
+                tag,
             )
-            loadWatched()
         }
     }
 
@@ -1888,19 +1836,7 @@ class MainViewModel {
             }
             if (updated != null) {
                 withContext(Dispatchers.Swing) {
-                    val current = libraryState.items.firstOrNull { it.gid == gid }
-                    if (current != null && updated.lastReadTime >= current.lastReadTime) {
-                        // The UI may have received a newer label while this snapshot was in transit.
-                        updated.label = current.label
-                        libraryState = libraryState.copy(
-                            items = libraryState.items.map { item ->
-                                if (item.gid == gid) updated else item
-                            }
-                        )
-                        if (libraryDetailItem?.gid == gid) {
-                            libraryDetailItem = updated
-                        }
-                    }
+                    updateLibraryRows { it.withProgress(updated) }
                 }
             }
         }
@@ -2195,6 +2131,7 @@ class MainViewModel {
     }
 
     private fun refreshLibrary() {
+        val initialLabelRevision = labelRevision
         libraryState = libraryState.copy(loading = true, error = null)
         scope.launch {
             try {
@@ -2220,6 +2157,11 @@ class MainViewModel {
                     .toSet()
                 val generation = ++libraryScanGeneration
                 withContext(Dispatchers.Swing) {
+                    // A label edit may have finished after the database snapshot was read.
+                    if (initialLabelRevision != labelRevision) {
+                        val current = libraryState.items.associateBy { it.gid }
+                        for (row in loaded.items) current[row.gid]?.let { row.label = it.label }
+                    }
                     libraryState = libraryState.copy(
                         loading = false,
                         items = loaded.items,
@@ -2232,7 +2174,7 @@ class MainViewModel {
                             null
                         },
                     )
-                    downloadLabels = loaded.labels
+                    if (initialLabelRevision == labelRevision) downloadLabels = loaded.labels
                     libraryDetailItem?.let { detail ->
                         libraryDetailItem = loaded.items.firstOrNull { it.gid == detail.gid }
                     }
@@ -2589,7 +2531,7 @@ class MainViewModel {
             }
             if (fresh != null) {
                 withContext(Dispatchers.Swing) {
-                    if (route == Route.LibraryDetail(item.gid)) {
+                    if (route == Route.LibraryDetail(item.gid) && libraryDetailItem === item) {
                         libraryDetailItem = fresh
                     }
                 }
@@ -2969,21 +2911,21 @@ class MainViewModel {
 
     fun setDownloadLabel(gid: Long, label: String?) {
         val clean = label?.trim()?.takeIf { it.isNotEmpty() }
-        scope.launch {
+        editLabels {
             withContext(Dispatchers.IO) {
                 ensureDownloadLabel(clean)
                 engine().setLabel(gid, clean)
                 DesktopBootstrap.get().repositories.updateLibraryLabel(gid, clean)
             }
             downloadLabelMessage = "标签已更新：${clean ?: "默认"}"
-            refreshAfterLabelChange()
+            publishLabel(clean) { it.gid == gid }
         }
     }
 
     fun setLibraryItemsLabel(items: List<LibraryItem>, label: String?) {
         if (items.isEmpty()) return
         val clean = label?.trim()?.takeIf { it.isNotEmpty() }
-        scope.launch {
+        editLabels {
             withContext(Dispatchers.IO) {
                 ensureDownloadLabel(clean)
                 val platform = DesktopBootstrap.get()
@@ -2994,7 +2936,8 @@ class MainViewModel {
                 }
             }
             downloadLabelMessage = "已更新 ${items.size} 项标签：${clean ?: "默认"}"
-            refreshAfterLabelChange()
+            val gids = items.mapTo(HashSet()) { it.gid }
+            publishLabel(clean) { it.gid in gids }
         }
     }
 
@@ -3008,7 +2951,7 @@ class MainViewModel {
             downloadLabelMessage = "标签名不能超过 64 个字符"
             return
         }
-        scope.launch {
+        editLabels {
             val ok = withContext(Dispatchers.IO) {
                 val repos = DesktopBootstrap.get().repositories
                 if (repos.downloads().getLabels().any { it.label == clean }) {
@@ -3020,7 +2963,7 @@ class MainViewModel {
             }
             downloadLabelMessage = if (ok) "已新建标签：$clean" else "标签已存在：$clean"
             refreshDownloads()
-            if (route == Route.Library) loadLibrary()
+            if (ok) labelRevision++
         }
     }
 
@@ -3035,7 +2978,7 @@ class MainViewModel {
             return
         }
         if (clean == oldLabel) return
-        scope.launch {
+        editLabels {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val platform = DesktopBootstrap.get()
@@ -3057,13 +3000,13 @@ class MainViewModel {
                 onSuccess = { "标签已重命名：$oldLabel → $clean" },
                 onFailure = { "重命名失败：${it.message}" },
             )
-            refreshDownloads()
-            if (route == Route.Library) loadLibrary()
+            if (result.isSuccess) publishLabel(clean) { it.label == oldLabel }
+            else refreshDownloads()
         }
     }
 
     fun deleteDownloadLabel(label: String) {
-        scope.launch {
+        editLabels {
             withContext(Dispatchers.IO) {
                 val platform = DesktopBootstrap.get()
                 val repos = platform.repositories
@@ -3076,14 +3019,32 @@ class MainViewModel {
                 repos.downloads().deleteLabel(label)
             }
             downloadLabelMessage = "已删除标签：$label（条目回到默认）"
-            refreshDownloads()
-            if (route == Route.Library) loadLibrary()
+            publishLabel(null) { it.label == label }
         }
     }
 
-    private fun refreshAfterLabelChange() {
+    private fun editLabels(edit: suspend () -> Unit) {
+        scope.launch(Dispatchers.Swing) {
+            try {
+                labelEdits.withLock { edit() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.warn("label update failed", error)
+                downloadLabelMessage = "标签更新失败：${error.message ?: error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun publishLabel(label: String?, matches: (LibraryItem) -> Boolean) {
+        labelRevision++
+        updateLibraryRows { if (matches(it)) it.withLabel(label) else it }
         refreshDownloads()
-        if (route == Route.Library) loadLibrary()
+    }
+
+    private fun updateLibraryRows(update: (LibraryItem) -> LibraryItem) {
+        libraryState = libraryState.updateRows(update)
+        libraryDetailItem = libraryDetailItem?.let(update)
     }
 
     fun pauseDownload(gid: Long) {

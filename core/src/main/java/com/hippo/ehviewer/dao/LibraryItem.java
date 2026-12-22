@@ -5,7 +5,7 @@ import com.hippo.ehviewer.client.data.GalleryInfo;
 /**
  * 本地库条目：与下载任务分离，长期存在。
  */
-public class LibraryItem extends GalleryInfo {
+public class LibraryItem extends GalleryInfo implements Cloneable {
 
     public static final String SOURCE_DOWNLOAD = "download";
     public static final String SOURCE_ZIP = "zip";
@@ -37,5 +37,14 @@ public class LibraryItem extends GalleryInfo {
 
     public LibraryItem(long gid) {
         this.gid = gid;
+    }
+
+    /** Shallow copy for publishing a change to scalar fields without mutating a displayed row. */
+    public LibraryItem shallowCopy() {
+        try {
+            return (LibraryItem) super.clone();
+        } catch (CloneNotSupportedException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 }

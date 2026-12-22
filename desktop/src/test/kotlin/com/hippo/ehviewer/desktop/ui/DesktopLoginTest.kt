@@ -75,6 +75,37 @@ class DesktopLoginTest {
     }
 
     @Test
+    fun sameAccountKeepsIgneousDuringVerificationAndExplicitValueWins() = scenario { login, store ->
+        store.saveLogin(original)
+        val renewed = original.minus("igneous") + ("ipb_pass_hash" to "renewed")
+        val expected = renewed + ("igneous" to "old")
+        submit {
+            login.verify(renewed) { client ->
+                val site = HttpUrl.parse("https://exhentai.org/")!!
+                assertEquals(expected, client.cookieJar().loadForRequest(site).associate { it.name() to it.value() })
+                1
+            }
+        }
+        SqliteCookieStore.domains.forEach { assertEquals(expected, store.getForDomain(it)) }
+        val replacement = renewed + ("igneous" to "fresh")
+        submit { login.verify(replacement) { 2 } }
+        assertEquals(replacement, store.savedLogin())
+        submit { login.verify(renewed) { throw EhException("Need sign in") } }
+        assertFalse(active)
+    }
+
+    @Test
+    fun directSaveKeepsSiteCookieOnlyForSameAccount() = scenario { _, store ->
+        store.saveLogin(original.minus("igneous"))
+        store.put("exhentai.org", "igneous", "site")
+        store.saveLogin(original.minus("igneous"))
+        assertEquals("site", store.savedLogin()["igneous"])
+        store.saveLogin(candidate)
+        SqliteCookieStore.domains.forEach { assertEquals(candidate, store.getForDomain(it)) }
+        store.clear()
+    }
+
+    @Test
     fun verifiedReplacementUsesOnlyCandidateAndSurvivesRestart() = scenario { login, store ->
         submit { login.verify(original) { 1 } }
         submit {

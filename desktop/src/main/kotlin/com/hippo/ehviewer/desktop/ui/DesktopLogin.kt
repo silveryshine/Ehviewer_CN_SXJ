@@ -43,11 +43,12 @@ internal class DesktopLogin(
             return
         }
         report(CoreSettings.isLogin(), "正在验证 Cookie…")
+        val candidate = store.loginCandidate(values)
         request.start({
-            val count = check(LoginCookies(values).client(client))
-            values to "登录成功，当前收藏 ${count} 条"
+            val count = check(LoginCookies(candidate).client(client))
+            candidate to "登录成功，当前收藏 ${count} 条"
         }) { result ->
-            finish(result, values)
+            finish(result, candidate)
         }
     }
 

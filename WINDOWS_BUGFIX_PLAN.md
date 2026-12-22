@@ -583,6 +583,14 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 新增 10 项自动化测试，全量重跑 Core 90 项、Desktop 167 项全部通过，无跳过。使用真实 SQLite、Swing 调度、阻塞点及假凭证。重启通过关闭并重开数据库验证，未连接真实站点或手动操作客户端。
 
+### 第 7 批补充修复 · 登录凭证、订阅与标签显示
+
+- [x] **B09 同账号保留 igneous**　`SqliteCookieStore.loginCandidate()` 以 `ipb_member_id` 匹配账号。未提供 `igneous` 时，验证和保存都优先复用同账号的里站值，其次使用表站值。明确提供新值时使用新值。切换账号不继承旧值，验证成功后清除未提供的旧凭证。两项新增测试在修复前均复现丢失问题。
+- [x] **B08 订阅页请求隔离**　[WatchedController.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/WatchedController.kt) 用独立的 `LatestRequest` 管理首屏与分页，发起时捕获链接，分页失败保留列表和重试链接。离开订阅页取消读取，标签增删改可在后台完成，迟到回调不能切换路由、刷新其他页面或覆盖新提示。返回详情的上一级时保留已加载的订阅列表，需要更新时重新加载。
+- [x] **L05 标签与进度分别更新**　[LibraryUpdates.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/LibraryUpdates.kt) 在当前条目的浅拷贝上只改页码和时间。设置、批量修改、重命名和移除标签时，串行完成写入并同步更新列表与详情，不因标签编辑重新扫描文件。较早开始的详情查询不能覆盖已更新的条目。
+
+补充 8 项自动化测试。全量重跑 Core 90 项、Desktop 175 项全部通过，无跳过。使用临时 SQLite、假凭证和可控制返回时机的订阅请求，未访问真实站点或手动操作客户端。
+
 ### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
 
 相关源码　[Thumbnails.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/Thumbnails.kt)
@@ -673,7 +681,9 @@ fun filterIdSurvivesReloadAndUpdate() {
 # H01、L04、M09、H05、M08、L05
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
 # B08、B09
-.\gradlew.bat :desktop:test --tests "*LatestRequestTest" --tests "*DesktopLoginTest" --tests "*SqliteCookieStoreTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*LatestRequestTest" --tests "*WatchedControllerTest" --tests "*DesktopLoginTest" --tests "*SqliteCookieStoreTest" --configure-on-demand
+# L05 标签与阅读进度界面合并
+.\gradlew.bat :desktop:test --tests "*LibraryUpdatesTest" --configure-on-demand
 # H04、B07、M07、M12、L01、L03
 .\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTask*Test" --configure-on-demand
 # B06、B10

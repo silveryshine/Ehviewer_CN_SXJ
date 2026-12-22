@@ -104,13 +104,26 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
         ).use { it.next() && it.getInt(1) == 2 }
     }
 
+    /** Only reuse a site cookie belonging to the same member as the candidate. */
+    @Synchronized
+    internal fun loginCandidate(values: Map<String, String>): Map<String, String> {
+        val member = values["ipb_member_id"] ?: return values
+        if ("igneous" in values || get("e-hentai.org", "ipb_member_id") != member) return values
+        val igneous = listOf("exhentai.org", "e-hentai.org").firstNotNullOfOrNull { domain ->
+            if (get(domain, "ipb_member_id") == member) get(domain, "igneous")?.takeIf { it.isNotBlank() }
+            else null
+        }
+        return if (igneous == null) values else values + ("igneous" to igneous)
+    }
+
     @Synchronized
     internal fun saveLogin(values: Map<String, String>) {
         require(complete(values))
+        val candidate = loginCandidate(values)
         connection.autoCommit = false
         try {
             for (domain in domains) {
-                for (name in loginNames) put(domain, name, values[name])
+                for (name in loginNames) put(domain, name, candidate[name])
             }
             connection.createStatement().use {
                 it.executeUpdate("UPDATE cookies SET verified = 1 WHERE domain = 'e-hentai.org' AND name IN ('ipb_member_id', 'ipb_pass_hash')")
@@ -127,7 +140,7 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
     @Synchronized
     internal fun rejectLogin(values: Map<String, String>) {
         // An invalid replacement must not sign out a different, still valid account.
-        if (savedLogin() == values) {
+        if (loginCandidate(savedLogin()) == values) {
             connection.createStatement().use {
                 it.executeUpdate("UPDATE cookies SET verified = 0 WHERE verified = 1")
             }
