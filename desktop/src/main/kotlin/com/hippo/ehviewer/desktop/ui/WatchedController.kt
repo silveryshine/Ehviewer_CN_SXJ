@@ -24,6 +24,7 @@ internal class WatchedController(
     private var visit = 0L
     private var active = false
     private var latestEdit = 0L
+    private var pendingEdits = 0
     private var needsRefresh = true
     var state by mutableStateOf(WatchedUiState())
         private set
@@ -31,6 +32,7 @@ internal class WatchedController(
 
     fun enter(refresh: Boolean) {
         visit++
+        pendingEdits = 0
         active = true
         message = null
         if (refresh || needsRefresh || !loggedIn()) reload()
@@ -64,24 +66,27 @@ internal class WatchedController(
         val base = if (append) state else WatchedUiState()
         state = base.copy(loading = true, error = null)
         var loadedTags = base.tags
+        var tagError: String? = null
         request.start({
             if (!append) loadedTags = try {
                 tags()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                tagError = "订阅标签加载失败：${error.message ?: error.javaClass.simpleName}"
                 emptyList()
             }
             galleries(url)
         }) { page ->
-            if (!append) needsRefresh = false
             state = page.fold(
                 onSuccess = { result ->
+                    val error = result.customErrorString?.takeIf { it.isNotBlank() } ?: tagError
+                    if (!append && error == null && pendingEdits == 0) needsRefresh = false
                     base.copy(
                         tags = loadedTags,
                         galleries = base.galleries + result.galleryInfoList.orEmpty(),
                         nextHref = result.nextHref?.takeIf { it.isNotBlank() },
-                        error = result.customErrorString,
+                        error = error,
                     )
                 },
                 onFailure = { error ->
@@ -95,6 +100,7 @@ internal class WatchedController(
         if (!active) return
         val ticket = visit
         val edit = ++latestEdit
+        pendingEdits++
         needsRefresh = true
         scope.launch(Dispatchers.Swing) {
             val result = try {
@@ -104,10 +110,13 @@ internal class WatchedController(
                 throw cancelled
             } catch (error: Exception) {
                 "$failure：${error.message}"
+            } finally {
+                if (visit == ticket) pendingEdits--
             }
             if (visit != ticket) return@launch
             if (edit == latestEdit) message = result
-            reload()
+            // An older edit may be the last to reach the server. Read once after all have settled.
+            if (pendingEdits == 0) reload()
         }
     }
 }

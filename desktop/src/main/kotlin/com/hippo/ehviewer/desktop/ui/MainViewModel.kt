@@ -2157,11 +2157,10 @@ class MainViewModel {
                     .toSet()
                 val generation = ++libraryScanGeneration
                 withContext(Dispatchers.Swing) {
-                    // A label edit may have finished after the database snapshot was read.
-                    if (initialLabelRevision != labelRevision) {
-                        val current = libraryState.items.associateBy { it.gid }
-                        for (row in loaded.items) current[row.gid]?.let { row.label = it.label }
-                    }
+                    mergeLibrarySnapshot(
+                        loaded.items, libraryState.items, libraryDetailItem,
+                        labelsEdited = initialLabelRevision != labelRevision,
+                    )
                     libraryState = libraryState.copy(
                         loading = false,
                         items = loaded.items,
@@ -2978,48 +2977,21 @@ class MainViewModel {
             return
         }
         if (clean == oldLabel) return
-        editLabels {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val platform = DesktopBootstrap.get()
-                    val repos = platform.repositories
-                    if (repos.downloads().getLabels().any { it.label == clean }) {
-                        throw IllegalStateException("标签已存在：$clean")
-                    }
-                    for (info in repos.downloads().getAll()) {
-                        if (info.label == oldLabel) {
-                            engine().setLabel(info.gid, clean)
-                        }
-                    }
-                    repos.replaceLibraryLabel(oldLabel, clean)
-                    repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
-                    repos.downloads().deleteLabel(oldLabel)
-                }
-            }
-            downloadLabelMessage = result.fold(
-                onSuccess = { "标签已重命名：$oldLabel → $clean" },
-                onFailure = { "重命名失败：${it.message}" },
-            )
-            if (result.isSuccess) publishLabel(clean) { it.label == oldLabel }
-            else refreshDownloads()
-        }
+        replaceDownloadLabel(oldLabel, clean)
     }
 
-    fun deleteDownloadLabel(label: String) {
+    fun deleteDownloadLabel(label: String) = replaceDownloadLabel(label, null)
+
+    private fun replaceDownloadLabel(oldLabel: String, replacement: String?) {
         editLabels {
-            withContext(Dispatchers.IO) {
-                val platform = DesktopBootstrap.get()
-                val repos = platform.repositories
-                for (info in repos.downloads().getAll()) {
-                    if (info.label == label) {
-                        engine().setLabel(info.gid, null)
-                    }
-                }
-                repos.replaceLibraryLabel(label, null)
-                repos.downloads().deleteLabel(label)
+            withContext(Dispatchers.IO) { engine().replaceLabel(oldLabel, replacement) }
+            downloadLabelMessage = if (replacement == null) {
+                "已删除标签：$oldLabel（条目回到默认）"
+            } else {
+                "标签已重命名：$oldLabel → $replacement"
             }
-            downloadLabelMessage = "已删除标签：$label（条目回到默认）"
-            publishLabel(null) { it.label == label }
+            // The engine already issued one download refresh after commit.
+            publishLabel(replacement, refresh = false) { it.label == oldLabel }
         }
     }
 
@@ -3036,10 +3008,10 @@ class MainViewModel {
         }
     }
 
-    private fun publishLabel(label: String?, matches: (LibraryItem) -> Boolean) {
+    private fun publishLabel(label: String?, refresh: Boolean = true, matches: (LibraryItem) -> Boolean) {
         labelRevision++
         updateLibraryRows { if (matches(it)) it.withLabel(label) else it }
-        refreshDownloads()
+        if (refresh) refreshDownloads()
     }
 
     private fun updateLibraryRows(update: (LibraryItem) -> LibraryItem) {

@@ -6,6 +6,7 @@ import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
 import java.util.function.BooleanSupplier
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.DownloadLabel
 import com.hippo.ehviewer.dao.DownloadInfo.*
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.desktop.platform.NioStorage
@@ -117,6 +118,96 @@ class RedownloadTest {
         assertEquals(1, local.lastPage)
         assertEquals(mode, local.imageMode)
         assertEquals(mode, repos.downloads().get(42)!!.imageMode)
+    }
+
+    private fun withActiveLabel(change: (DownloadInfo) -> Unit) {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        repos.downloads().upsertLabel(DownloadLabel("old", 1))
+        repos.library().upsert(item.apply { label = "old" })
+        repos.library().upsert(LibraryItem(88).apply { label = "old"; lastPage = 7 })
+        repos.downloads().upsert(DownloadInfo(99).apply { label = "old"; downloaded = 3 })
+        fetch = {
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            fresh
+        }
+        val active = engine.redownload(item, "old", false)
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            change(active)
+        } finally {
+            engine.setListener(null)
+            release.countDown()
+        }
+        awaitState(STATE_FINISH)
+    }
+
+    private fun assertStoredLabel(expected: String?) {
+        assertEquals(listOfNotNull(expected), repos.downloads().getLabels().map { it.label })
+        assertEquals(expected, repos.downloads().get(42)!!.label)
+        assertEquals(expected, repos.downloads().get(99)!!.label)
+        assertEquals(3, repos.downloads().get(99)!!.downloaded)
+        assertEquals(expected, repos.library().get(42)!!.label)
+        assertEquals(expected, repos.library().get(88)!!.label)
+        assertEquals(7, repos.library().get(88)!!.lastPage)
+    }
+
+    @Test fun renameAndDeleteLabelSurviveActiveDownloadPersistence() {
+        withActiveLabel { active ->
+            var notifications = 0
+            engine.setListener { notifications++ }
+            engine.replaceLabel("old", "renamed")
+            assertEquals("renamed", active.label)
+            assertStoredLabel("renamed")
+            assertEquals(1, notifications)
+        }
+        assertStoredLabel("renamed")
+        engine.replaceLabel("renamed", null)
+        close()
+        open()
+        assertStoredLabel(null)
+    }
+
+    @Test fun duplicateLabelIsRejectedAndSuccessfulDeleteSurvivesActiveWrite() {
+        withActiveLabel { active ->
+            repos.downloads().upsertLabel(DownloadLabel("taken", 2))
+            var notifications = 0
+            engine.setListener { notifications++ }
+            assertThrows(IllegalStateException::class.java) { engine.replaceLabel("old", "taken") }
+            assertEquals(0, notifications)
+            assertEquals("old", active.label)
+            assertEquals("old", repos.library().get(42)!!.label)
+            assertEquals(listOf("old", "taken"), repos.downloads().getLabels().map { it.label })
+            engine.replaceLabel("old", null)
+            assertEquals(1, notifications)
+            assertNull(active.label)
+        }
+        assertNull(repos.downloads().get(42)!!.label)
+        assertNull(repos.library().get(42)!!.label)
+        assertEquals(listOf("taken"), repos.downloads().getLabels().map { it.label })
+    }
+
+    @Test fun lateFailureRollsBackLabelChangesAndKeepsActiveTaskUntouched() {
+        withActiveLabel { active ->
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$db").use { other ->
+                other.createStatement().use {
+                    it.executeUpdate(
+                        "CREATE TRIGGER fail_label BEFORE DELETE ON download_labels " +
+                            "BEGIN SELECT RAISE(ABORT, 'last statement failed'); END"
+                    )
+                }
+            }
+            var notifications = 0
+            engine.setListener { notifications++ }
+            for (replacement in listOf("renamed", null)) {
+                assertThrows(java.sql.SQLException::class.java) { engine.replaceLabel("old", replacement) }
+                assertEquals("old", active.label)
+                assertStoredLabel("old")
+                assertEquals(0, notifications)
+            }
+        }
+        assertStoredLabel("old")
     }
 
     @Test fun libraryAndDownloadListReplaceOnlyManagedPages() {

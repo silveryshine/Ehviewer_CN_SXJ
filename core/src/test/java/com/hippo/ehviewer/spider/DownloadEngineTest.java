@@ -701,6 +701,13 @@ public class DownloadEngineTest {
         }
 
         @Override
+        public void replaceLabel(String oldLabel, String newLabel) {
+            for (DownloadInfo info : items.values()) {
+                if (oldLabel.equals(info.label)) info.label = newLabel;
+            }
+        }
+
+        @Override
         public String getDirname(long gid) {
             return dirnames.get(gid);
         }

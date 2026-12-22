@@ -591,6 +591,15 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 补充 8 项自动化测试。全量重跑 Core 90 项、Desktop 175 项全部通过，无跳过。使用临时 SQLite、假凭证和可控制返回时机的订阅请求，未访问真实站点或手动操作客户端。
 
+### 第 7 批第二次补充修复 · 订阅重试、进度合并与下载标签事务
+
+- [x] **B08 订阅首屏失败后返回重试**　`WatchedController` 仅在首屏标签和画廊均加载成功、站点未报告错误且没有待完成编辑时清除 `needsRefresh`。标签加载失败时仍展示已取得的画廊并提示错误。返回订阅页时重试，成功后再次返回保留列表。分页失败仍保留原链接，允许手动重试。
+- [x] **B08 并发编辑订阅标签只刷新一次**　按本次访问统计尚未完成的编辑，最后一个请求结束后统一刷新，提示只取最后发起的编辑。较早的编辑即使最后才完成也会被刷新覆盖。离开后旧回调不会改动新页面的计数、提示或路由。
+- [x] **L05 本地库刷新不回退进度**　`refreshLibrary()` 在 Swing 线程发布数据库快照前调用 `mergeLibrarySnapshot()`。同 gid 比较快照、列表和详情的 `lastReadTime`，按最新时间保留页码和时间，允许用户回看前面的页。仍以快照中的条目为准，不重新加入已删除的画廊。标签编辑与进度分别合并。
+- [x] **L05 下载标签重命名和删除原子提交**　[DownloadEngine.replaceLabel](core/src/main/java/com/hippo/ehviewer/spider/DownloadEngine.java) 先获取引擎锁，再调用 [SqliteRepositories](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt) 的 `DownloadRepo.replaceLabel()`。在单个事务内检查重名并更新 `download_labels`、`downloads`、`library`。删除标签时将引用改为默认分组。提交成功后才修改内存任务并通知一次。禁止在仓储事务内反向获取引擎锁。此事务范围仅覆盖下载标签重命名与删除，不包含远端订阅编辑。
+
+新增 7 项测试。两个订阅用例在修复前分别复现返回未重试、编辑未全部结束就提前刷新。两个进度用例覆盖列表、详情和数据库的时间顺序、标签以及已删除条目。三个下载标签用例用真实 SQLite 和阻塞中的下载任务验证重名拒绝、最终删除语句失败回滚、通知次数、下载继续写入及数据库重开。全量重跑 Core 90 项、Desktop 182 项全部通过，无跳过。网络使用替身，未连接真实站点或手动操作客户端。
+
 ### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
 
 相关源码　[Thumbnails.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/Thumbnails.kt)
@@ -682,8 +691,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
 # B08、B09
 .\gradlew.bat :desktop:test --tests "*LatestRequestTest" --tests "*WatchedControllerTest" --tests "*DesktopLoginTest" --tests "*SqliteCookieStoreTest" --configure-on-demand
-# L05 标签与阅读进度界面合并
-.\gradlew.bat :desktop:test --tests "*LibraryUpdatesTest" --configure-on-demand
+# L05 进度快照合并、下载标签事务与活跃任务持久化
+.\gradlew.bat :desktop:test --tests "*LibraryUpdatesTest" --tests "*RedownloadTest.*Label*" --configure-on-demand
 # H04、B07、M07、M12、L01、L03
 .\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTask*Test" --configure-on-demand
 # B06、B10
@@ -732,6 +741,6 @@ fun filterIdSurvivesReloadAndUpdate() {
 | H02 | 本轮工作区 | 续传和部分预览覆盖未加载的 Token | `partialPreviewKeepsOtherTokensAcrossRestart`、`concurrentPreviewsOnlyReplaceTheirOwnTokens` 通过 | 覆盖重开免查 MPV、交错更新和阅读进度 |
 | M05 | 本轮工作区 | 控制字符、尾点或过长标题导致建目录失败 | `SpiderDenTest`、`longTitleFitsStagingAndExistingMappingStillWins` 通过 | 保留合法旧映射，验证真实暂存文件创建 |
 | M03 | 本轮工作区 | API 换源键未生效且真实异常被掩盖 | `SpiderQueenConcurrencyTest` 通过 | 网页及 API 换源、重复键、轮次上限、异常、取消和 509 |
-| L05 | 本轮工作区 | 进度整行写回覆盖标签或复活删除记录 | `SqliteRepositoriesTest` 通过 | 真 SQLite 并发删除、标签变更、旧进度迟到 |
-| B08 | 本轮工作区 | 旧搜索分页或详情覆盖新页面 | `LatestRequestTest` 通过 | Swing 调度下模拟乱序成功、失败、同 gid 刷新及返回 |
+| L05 | 本轮工作区 | 进度覆盖标签、旧快照回退进度、标签修改部分提交 | `SqliteRepositoriesTest`、`LibraryUpdatesTest`、`RedownloadTest` 标签用例通过 | SQLite 回滚、并发删除、活跃任务后续写入和列表与详情同步 |
+| B08 | 本轮工作区 | 旧请求覆盖新页面、订阅返回不重试或过早刷新 | `LatestRequestTest`、`WatchedControllerTest` 通过 | Swing 调度下模拟乱序返回、部分失败重试及并发编辑 |
 | B09 | 本轮工作区 | 未验证 Cookie 在保存和重启后被当作已登录 | `DesktopLoginTest` 通过 | 假凭证、数据库重开、退出后迟到响应、写盘失败回滚 |

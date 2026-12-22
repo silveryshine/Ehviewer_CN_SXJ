@@ -24,6 +24,68 @@ class WatchedControllerTest {
     }
 
     @Test
+    fun returningRetriesFailedOrPartialFirstPageButKeepsSuccessfulPage() = runBlocking {
+        for (failure in listOf("tags", "page", "site")) {
+            var calls = 0
+            val tag = UserTag()
+            val controller = WatchedController(this, { true }, { "first" }, {
+                if (calls == 0 && failure == "tags") error("tags unavailable")
+                listOf(tag)
+            }) {
+                calls++
+                if (calls == 1 && failure == "page") error("page unavailable")
+                page(calls.toLong(), null).apply {
+                    if (calls == 1 && failure == "site") customErrorString = "Igneous wrong"
+                }
+            }
+            withContext(Dispatchers.Swing) { controller.enter(true) }
+            drain()
+            if (failure == "tags") assertEquals(1L, controller.state.galleries.single().gid)
+            repeat(2) {
+                withContext(Dispatchers.Swing) {
+                    controller.leave()
+                    controller.enter(false)
+                }
+                drain()
+            }
+            assertEquals(2, calls)
+            assertEquals(listOf(tag), controller.state.tags)
+            assertEquals(2L, controller.state.galleries.single().gid)
+            assertNull(controller.state.error)
+        }
+    }
+
+    @Test
+    fun overlappingEditsRefreshOnceAfterBothFinishAndKeepNewestMessage() = runBlocking {
+        var loads = 0
+        val release = CompletableDeferred<Unit>()
+        val controller = WatchedController(this, { true }, { "home" }, { emptyList() }) {
+            page((++loads).toLong(), null)
+        }
+        withContext(Dispatchers.Swing) { controller.enter(true) }
+        drain()
+        try {
+            withContext(Dispatchers.Swing) {
+                controller.changeTag("older", "failed") { release.await() }
+                controller.changeTag("newer", "failed") {}
+            }
+            withTimeout(5000) {
+                while (withContext(Dispatchers.Swing) { controller.message != "newer" }) delay(5)
+            }
+            withContext(Dispatchers.Swing) {
+                assertFalse(controller.state.loading)
+                assertEquals(1L, controller.state.galleries.single().gid)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        drain()
+        assertEquals(2, loads)
+        assertEquals("newer", controller.message)
+        assertEquals(2L, controller.state.galleries.single().gid)
+    }
+
+    @Test
     fun newerVisitWinsAgainstLateAppendSuccessAndFailure() = runBlocking {
         for (fail in listOf(false, true)) {
             val entered = CompletableDeferred<Unit>()

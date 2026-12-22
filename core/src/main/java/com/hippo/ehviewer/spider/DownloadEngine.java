@@ -191,6 +191,21 @@ public final class DownloadEngine implements AutoCloseable {
         return true;
     }
 
+    /** Rename a label or pass null to move its items back to the default group. */
+    public synchronized void replaceLabel(String oldLabel, String newLabel) {
+        if (oldLabel == null || oldLabel.isBlank() || (newLabel != null && newLabel.isBlank())) {
+            throw new IllegalArgumentException("标签名不能为空");
+        }
+        if (oldLabel.equals(newLabel)) return;
+        // Keep the engine -> repository lock order. Workers cannot persist stale labels
+        // between the database commit and the corresponding change to live tasks.
+        mRepositories.downloads().replaceLabel(oldLabel, newLabel);
+        for (Task task : mTasks.values()) {
+            if (oldLabel.equals(task.info.label)) task.info.label = newLabel;
+        }
+        notifyChanged();
+    }
+
     public synchronized void resumePending() {
         if (!mRunning) return;
         List<DownloadInfo> pending = new ArrayList<>();

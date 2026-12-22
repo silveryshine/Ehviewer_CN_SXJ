@@ -6,6 +6,38 @@ import org.junit.Test
 
 class LibraryUpdatesTest {
     @Test
+    fun staleRefreshKeepsNewestProgressWithoutResurrectingDeletedRows() {
+        val rows = listOf(
+            LibraryItem(1).apply { title = "fresh metadata"; label = "old"; lastReadTime = 10 },
+            LibraryItem(2).apply { lastPage = 5; lastReadTime = 50 },
+            LibraryItem(3).apply { lastPage = 8; lastReadTime = 10 },
+        )
+        val displayed = listOf(
+            LibraryItem(1).apply { lastPage = 4; lastReadTime = 20; label = "new" },
+            LibraryItem(2).apply { lastPage = 11; lastReadTime = 40 },
+            LibraryItem(3).apply { lastPage = 2; lastReadTime = 30 },
+            LibraryItem(4).apply { lastReadTime = 60 },
+        )
+        val detail = LibraryItem(1).apply { lastPage = 1; lastReadTime = 25 }
+        mergeLibrarySnapshot(rows, displayed, detail, labelsEdited = true)
+        assertEquals(listOf(1L, 2L, 3L), rows.map { it.gid })
+        assertEquals(listOf(1, 5, 2), rows.map { it.lastPage })
+        assertEquals(listOf(25L, 50L, 30L), rows.map { it.lastReadTime })
+        assertEquals("new", rows.first().label)
+        assertEquals("fresh metadata", rows.first().title)
+        assertEquals(4, displayed.first().lastPage)
+    }
+
+    @Test
+    fun progressMergeDoesNotReplaceNewDatabaseLabels() {
+        val row = LibraryItem(1).apply { label = "from database" }
+        val current = LibraryItem(1).apply { label = "stale"; lastPage = 7; lastReadTime = 9 }
+        mergeLibrarySnapshot(listOf(row), listOf(current), null, labelsEdited = false)
+        assertEquals("from database", row.label)
+        assertEquals(7, row.lastPage)
+    }
+
+    @Test
     fun lateProgressPreservesListAndDetailEditsAndDoesNotMutatePreviousRows() {
         val saved = LibraryItem(8).apply {
             label = "old"

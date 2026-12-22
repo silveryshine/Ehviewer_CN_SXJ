@@ -206,6 +206,19 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
         override fun deleteLabel(label: String) = execute("DELETE FROM download_labels WHERE label = ?", label)
 
+        override fun replaceLabel(oldLabel: String, newLabel: String?) = inTransaction {
+            if (newLabel != null) {
+                check(getLabels().none { it.label == newLabel }) { "标签已存在：$newLabel" }
+                upsertLabel(DownloadLabel(newLabel, System.currentTimeMillis()))
+            }
+            execute(
+                "UPDATE downloads SET data = json_set(data, '$.label', ?) WHERE json_extract(data, '$.label') = ?",
+                newLabel, oldLabel
+            )
+            replaceLibraryLabel(oldLabel, newLabel)
+            deleteLabel(oldLabel)
+        }
+
         override fun getDirname(gid: Long): String? = synchronized(lock) {
             connection.prepareStatement("SELECT dirname FROM download_dirname WHERE gid = ?").use { ps ->
                 ps.setLong(1, gid)

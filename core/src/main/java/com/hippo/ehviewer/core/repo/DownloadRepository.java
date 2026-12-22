@@ -22,6 +22,9 @@ public interface DownloadRepository {
 
     void deleteLabel(String label);
 
+    /** Atomically change the label definition and references in downloads and the library. */
+    void replaceLabel(String oldLabel, String newLabel);
+
     String getDirname(long gid);
 
     Map<Long, String> getDirnames();
