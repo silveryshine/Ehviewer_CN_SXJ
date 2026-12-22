@@ -176,7 +176,7 @@ class AndroidDbImporter(
     }
 
     private fun importFilters(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
-        val existing = repositories.filters().getAll().map { it.mode to it.text }.toHashSet()
+        val existing = repositories.filters().getAll().associateByTo(mutableMapOf()) { it.mode to it.text }
         val rows = query(connection, "SELECT * FROM FILTER") { rs ->
             Filter(rs.getInt("MODE"), rs.getString("TEXT")).apply {
                 enable = rs.getObject("ENABLE")?.let { rs.getInt("ENABLE") != 0 }
@@ -184,12 +184,14 @@ class AndroidDbImporter(
         }
         for (filter in rows) {
             val key = filter.mode to filter.text
-            if (policy == ConflictPolicy.DESKTOP_WINS && existing.contains(key)) {
+            val match = existing[key]
+            if (policy == ConflictPolicy.DESKTOP_WINS && match != null) {
                 result.skipped++
                 continue
             }
+            filter.id = match?.id
             repositories.filters().upsert(filter)
-            existing.add(key)
+            existing[key] = filter
             result.filters++
         }
     }
@@ -227,10 +229,22 @@ class AndroidDbImporter(
         }
     }
 
-    private fun quickSearchKey(quickSearch: QuickSearch): String =
-        "${quickSearch.mode}|${quickSearch.category}|${quickSearch.keyword}|${quickSearch.advanceSearch}"
+    private data class QuickSearchKey(
+        val mode: Int,
+        val category: Int,
+        val keyword: String?,
+        val advanceSearch: Int,
+        val minRating: Int,
+        val pageFrom: Int,
+        val pageTo: Int,
+    )
+
+    private fun quickSearchKey(search: QuickSearch) = with(search) {
+        QuickSearchKey(mode, category, keyword, advanceSearch, minRating, pageFrom, pageTo)
+    }
 
     private fun importBlackList(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
+        val existing = repositories.blackList().getAll().associateByTo(mutableMapOf()) { it.badgayname }
         val rows = query(connection, "SELECT * FROM Black_List") { rs ->
             BlackList(rs.getString("BADGAYNAME")).apply {
                 reason = rs.getString("REASON")
@@ -241,11 +255,14 @@ class AndroidDbImporter(
         }
         for (item in rows) {
             val name = item.badgayname ?: continue
-            if (policy == ConflictPolicy.DESKTOP_WINS && repositories.blackList().contains(name)) {
+            val match = existing[name]
+            if (policy == ConflictPolicy.DESKTOP_WINS && match != null) {
                 result.skipped++
                 continue
             }
+            item.id = match?.id
             repositories.blackList().add(item)
+            existing[name] = item
             result.blackList++
         }
     }

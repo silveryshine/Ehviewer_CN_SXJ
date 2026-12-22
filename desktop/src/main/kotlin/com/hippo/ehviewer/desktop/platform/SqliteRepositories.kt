@@ -110,28 +110,40 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     internal fun finishInstall(work: Path) = execute("DELETE FROM archive_install WHERE work=?", work.toString())
 
-    /** 导入事务：失败自动回滚，成功提交。 */
+    /** 单连接事务。拒绝嵌套，避免内层提交外层尚未完成的写入。 */
     fun <T> inTransaction(block: () -> T): T = synchronized(lock) {
-        val previousAutoCommit = connection.autoCommit
+        check(connection.autoCommit) { "不支持嵌套数据库事务" }
         connection.autoCommit = false
-        try {
-            val result = block()
-            connection.commit()
-            result
+        val result = try {
+            block().also { connection.commit() }
         } catch (t: Throwable) {
-            connection.rollback()
+            try {
+                connection.rollback()
+                connection.autoCommit = true
+            } catch (cleanup: Throwable) {
+                // Restoring auto-commit after a failed rollback can commit partial writes.
+                t.addSuppressed(cleanup)
+                runCatching { connection.close() }.onFailure { t.addSuppressed(it) }
+            }
             throw t
-        } finally {
-            connection.autoCommit = previousAutoCommit
         }
+        connection.autoCommit = true
+        result
     }
 
-    private fun <T> queryAll(sql: String, type: Class<T>): List<T> = synchronized(lock) {
+    private fun <T> queryAll(
+        sql: String,
+        type: Class<T>,
+        setId: ((T, Long) -> Unit)? = null,
+    ): List<T> = synchronized(lock) {
         val result = ArrayList<T>()
         connection.prepareStatement(sql).use { ps ->
             ps.executeQuery().use { rs ->
                 while (rs.next()) {
-                    result.add(JSON.parseObject(rs.getString(1), type))
+                    val item = JSON.parseObject(rs.getString(1), type)
+                    // The JSON may predate assignment of the SQLite row ID.
+                    setId?.invoke(item, rs.getLong("id"))
+                    result.add(item)
                 }
             }
         }
@@ -241,7 +253,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     private inner class BlackListRepo : BlackListRepository {
         override fun getAll(): List<BlackList> =
-            queryAll("SELECT data FROM black_list ORDER BY id ASC", BlackList::class.java)
+            queryAll("SELECT data, id FROM black_list ORDER BY id ASC", BlackList::class.java) { item, id -> item.id = id }
 
         override fun contains(uploader: String): Boolean = synchronized(lock) {
             connection.prepareStatement("SELECT 1 FROM black_list WHERE name = ? LIMIT 1").use { ps ->
@@ -291,7 +303,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     private inner class FilterRepo : FilterRepository {
         override fun getAll(): List<Filter> =
-            queryAll("SELECT data FROM filters ORDER BY id ASC", Filter::class.java)
+            queryAll("SELECT data, id FROM filters ORDER BY id ASC", Filter::class.java) { item, id -> item.id = id }
 
         override fun upsert(filter: Filter) {
             if (filter.id == null) {
@@ -306,7 +318,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     private inner class QuickSearchRepo : QuickSearchRepository {
         override fun getAll(): List<QuickSearch> =
-            queryAll("SELECT data FROM quick_search ORDER BY id ASC", QuickSearch::class.java)
+            queryAll("SELECT data, id FROM quick_search ORDER BY id ASC", QuickSearch::class.java) { item, id -> item.id = id }
 
         override fun upsert(quickSearch: QuickSearch) {
             if (quickSearch.id == null) {

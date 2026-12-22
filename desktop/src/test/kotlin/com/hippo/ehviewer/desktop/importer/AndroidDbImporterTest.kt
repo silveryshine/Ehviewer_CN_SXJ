@@ -6,11 +6,78 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 
 class AndroidDbImporterTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    @Test
+    fun repeatedImportsRespectPolicyAndPreserveIds() {
+        for (policy in AndroidDbImporter.ConflictPolicy.values()) {
+            val dir = tmp.newFolder().toPath()
+            val source = dir.resolve("input.db")
+            createAndroidDb(source)
+            SqliteRepositories(dir.resolve("desktop.db")).use { db ->
+                val importer = AndroidDbImporter(db, source)
+                importer.importFromAndroid(policy)
+                fun ids() = listOf(
+                    db.filters().getAll().single().id,
+                    db.blackList().getAll().single().id,
+                    db.quickSearch().getAll().single().id,
+                )
+                val before = ids()
+                DriverManager.getConnection("jdbc:sqlite:$source").use { conn ->
+                    conn.createStatement().use { st ->
+                        st.executeUpdate("UPDATE FILTER SET ENABLE=0")
+                        st.executeUpdate("UPDATE Black_List SET REASON='updated'")
+                        st.executeUpdate("UPDATE QUICK_SEARCH SET NAME='new'")
+                        st.executeUpdate("INSERT INTO FILTER VALUES (2,0,'blocked',0)")
+                        st.executeUpdate("INSERT INTO Black_List(BADGAYNAME,REASON) VALUES ('bad','updated')")
+                        st.executeUpdate("INSERT INTO QUICK_SEARCH VALUES (2,'new',2,4,'artist:someone',3,2,10,20,600)")
+                    }
+                }
+                repeat(2) { importer.importFromAndroid(policy) }
+                val fileWins = policy == AndroidDbImporter.ConflictPolicy.FILE_WINS
+                assertEquals(before, ids())
+                assertTrue(before.all { it != null })
+                assertEquals(!fileWins, db.filters().getAll().single().enable)
+                assertEquals(if (fileWins) "updated" else "spam", db.blackList().getAll().single().reason)
+                assertEquals(if (fileWins) "new" else "q", db.quickSearch().getAll().single().name)
+                // Duplicate keys must also match rows inserted earlier in the same import.
+                SqliteRepositories(tmp.newFolder().toPath().resolve("fresh.db")).use { fresh ->
+                    AndroidDbImporter(fresh, source).importFromAndroid(policy)
+                    assertEquals(1, fresh.filters().getAll().size)
+                    assertEquals(1, fresh.blackList().getAll().size)
+                    assertEquals(1, fresh.quickSearch().getAll().size)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun quickSearchRatingAndBothPageBoundsDistinguishSearches() {
+        val source = tmp.newFile().toPath()
+        createAndroidDb(source)
+        DriverManager.getConnection("jdbc:sqlite:$source").use { conn ->
+            conn.createStatement().use { st ->
+                st.executeUpdate("INSERT INTO QUICK_SEARCH VALUES (2,'q',2,4,'artist:someone',3,3,10,20,600)")
+                st.executeUpdate("INSERT INTO QUICK_SEARCH VALUES (3,'q',2,4,'artist:someone',3,2,11,20,600)")
+                st.executeUpdate("INSERT INTO QUICK_SEARCH VALUES (4,'q',2,4,'artist:someone',3,2,10,21,600)")
+            }
+        }
+        for (policy in AndroidDbImporter.ConflictPolicy.values()) {
+            SqliteRepositories(tmp.newFolder().toPath().resolve("desktop.db")).use { db ->
+                repeat(2) { AndroidDbImporter(db, source).importFromAndroid(policy) }
+                val keys = db.quickSearch().getAll().map { Triple(it.minRating, it.pageFrom, it.pageTo) }
+                assertEquals(4, keys.size)
+                assertEquals(setOf(Triple(2, 10, 20), Triple(3, 10, 20), Triple(2, 11, 20), Triple(2, 10, 21)), keys.toSet())
+            }
+        }
+    }
 
     private fun createAndroidDb(file: Path, includeAllTables: Boolean = true) {
         DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}").use { connection ->

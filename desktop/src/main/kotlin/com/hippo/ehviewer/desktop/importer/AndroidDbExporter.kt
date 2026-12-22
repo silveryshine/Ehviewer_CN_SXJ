@@ -1,10 +1,14 @@
 package com.hippo.ehviewer.desktop.importer
 
 import com.hippo.ehviewer.core.repo.Repositories
+import com.hippo.ehviewer.dao.BookmarkInfo
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.LibraryItem
+import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
@@ -20,10 +24,30 @@ class AndroidDbExporter(
     private val target: Path,
 ) {
 
-    fun export(): Int {
-        Files.createDirectories(target.toAbsolutePath().parent)
-        Files.deleteIfExists(target)
-        DriverManager.getConnection("jdbc:sqlite:${target.toAbsolutePath()}").use { conn ->
+    data class ExportResult(val rows: Int, val mergedBookmarks: Int)
+
+    fun export(): Int = exportWithSummary().rows
+
+    fun exportWithSummary(): ExportResult {
+        val destination = target.toAbsolutePath()
+        Files.createDirectories(destination.parent)
+        if (repositories is SqliteRepositories && Files.exists(destination)) {
+            require(!Files.isSameFile(destination, repositories.databaseFile)) { "不能覆盖正在使用的桌面数据库" }
+        }
+        val temp = Files.createTempFile(destination.parent, ".eh-export-", ".db")
+        try {
+            val result = writeDatabase(temp)
+            // Never truncate the previous export, even when atomic replacement is unsupported.
+            Files.move(temp, destination, ATOMIC_MOVE, REPLACE_EXISTING)
+            return result
+        } catch (failure: Throwable) {
+            runCatching { Files.deleteIfExists(temp) }.onFailure { failure.addSuppressed(it) }
+            throw failure
+        }
+    }
+
+    private fun writeDatabase(file: Path): ExportResult {
+        DriverManager.getConnection("jdbc:sqlite:$file").use { conn ->
             conn.autoCommit = false
             createTables(conn)
             var rows = 0
@@ -33,13 +57,23 @@ class AndroidDbExporter(
             rows += exportHistory(conn)
             rows += exportQuickSearch(conn)
             rows += exportFavorites(conn)
-            rows += exportBookmarks(conn)
+            val bookmarks = repositories.bookmarks().getAll()
+            // Android has one row per gallery. Break timestamp ties by larger page number.
+            val newest = bookmarks.sortedWith(
+                compareByDescending<BookmarkInfo> { it.time }.thenByDescending { it.page }
+            ).distinctBy { it.gid }
+            rows += exportBookmarks(conn, newest)
             rows += exportFilters(conn)
             rows += exportBlackList(conn)
             rows += exportTags(conn)
             conn.createStatement().use { it.execute("PRAGMA user_version = 8") }
             conn.commit()
-            return rows
+            conn.createStatement().use { st ->
+                st.executeQuery("PRAGMA quick_check").use { rs ->
+                    check(rs.next() && rs.getString(1) == "ok") { "导出数据库完整性检查失败" }
+                }
+            }
+            return ExportResult(rows, bookmarks.size - newest.size)
         }
     }
 
@@ -266,12 +300,12 @@ class AndroidDbExporter(
         }
     }
 
-    private fun exportBookmarks(conn: Connection): Int {
+    private fun exportBookmarks(conn: Connection, bookmarks: List<BookmarkInfo>): Int {
         val sql = """INSERT INTO BOOKMARKS(GID,TOKEN,TITLE,TITLE_JPN,THUMB,CATEGORY,POSTED,UPLOADER,RATING,
                      SIMPLE_LANGUAGE,PAGE,TIME) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"""
         conn.prepareStatement(sql).use { ps ->
             var count = 0
-            for (info in repositories.bookmarks().getAll()) {
+            for (info in bookmarks) {
                 ps.setLong(1, info.gid)
                 ps.setNullableString(2, info.token)
                 ps.setNullableString(3, info.title)

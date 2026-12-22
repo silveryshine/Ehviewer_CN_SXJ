@@ -544,11 +544,18 @@ fun SettingsPane(viewModel: MainViewModel) {
                         message = "正在导出 ${file.name} ..."
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
-                                AndroidDbExporter(platform.repositories, file.toPath()).export()
+                                AndroidDbExporter(platform.repositories, file.toPath()).exportWithSummary()
                             }
                         }
                         message = result.fold(
-                            onSuccess = { "导出完成：$it 条记录\n${file.absolutePath}" },
+                            onSuccess = { summary ->
+                                buildString {
+                                    append("导出完成：${summary.rows} 条记录\n${file.absolutePath}")
+                                    if (summary.mergedBookmarks > 0) {
+                                        append("\nAndroid 每个画廊仅保留最新书签，已合并 ${summary.mergedBookmarks} 条旧书签。桌面书签未修改。")
+                                    }
+                                }
+                            },
                             onFailure = { "导出失败：${it.message}" },
                         )
                     }

@@ -1,19 +1,101 @@
 package com.hippo.ehviewer.desktop.importer
 
 import com.hippo.ehviewer.dao.BlackList
+import com.hippo.ehviewer.dao.BookmarkInfo
 import com.hippo.ehviewer.dao.DownloadLabel
 import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.sun.nio.file.ExtendedOpenOption
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertThrows
+import org.junit.Rule
+import org.junit.Assume.assumeTrue
+import org.junit.rules.TemporaryFolder
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.sql.DriverManager
 
 class AndroidDbExporterTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    @Test
+    fun exportsNewestBookmarkPerGalleryAndKeepsDesktopPages() {
+        val target = tmp.newFile("out.db").toPath()
+        SqliteRepositories(tmp.newFile("desktop.db").toPath()).use { db ->
+            fun add(gallery: Long, index: Int, timestamp: Long) {
+                db.bookmarks().upsert(BookmarkInfo().apply { gid = gallery; page = index; time = timestamp })
+            }
+            add(55, 3, 200)
+            add(55, 9, 100)
+            add(56, 1, 300)
+            add(56, 5, 300)
+            val summary = AndroidDbExporter(db, target).exportWithSummary()
+            assertEquals(2, summary.mergedBookmarks)
+            assertEquals(2, summary.rows)
+            assertEquals(4, db.bookmarks().getAll().size)
+            DriverManager.getConnection("jdbc:sqlite:$target").use { conn ->
+                conn.createStatement().use { st ->
+                    st.executeQuery("SELECT GID, PAGE FROM BOOKMARKS ORDER BY GID").use { rs ->
+                        val pages = mutableListOf<Pair<Long, Int>>()
+                        while (rs.next()) pages.add(rs.getLong(1) to rs.getInt(2))
+                        assertEquals(listOf(55L to 3, 56L to 5), pages)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun failedExportPreservesExistingDatabaseAndCleansTemporaryFiles() {
+        val target = tmp.newFile("out.db").toPath()
+        val db = SqliteRepositories(tmp.newFile("desktop.db").toPath())
+        val exporter = AndroidDbExporter(db, target)
+        db.use {
+            db.filters().upsert(Filter(0, "keep"))
+            exporter.export()
+        }
+        val original = Files.readAllBytes(target)
+        val files = tmp.root.list()!!.toSet()
+        // A closed source connection fails after the destination schema is created.
+        assertThrows(java.sql.SQLException::class.java) { exporter.export() }
+        assertArrayEquals(original, Files.readAllBytes(target))
+        assertEquals(files, tmp.root.list()!!.toSet())
+    }
+
+    @Test
+    fun lockedWindowsTargetSurvivesFailedReplacement() {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val target = tmp.newFile("out.db").toPath()
+        SqliteRepositories(tmp.newFile("desktop.db").toPath()).use { db ->
+            val exporter = AndroidDbExporter(db, target)
+            exporter.export()
+            val original = Files.readAllBytes(target)
+            db.filters().upsert(Filter(0, "new"))
+            val files = tmp.root.list()!!.toSet()
+            Files.newByteChannel(target, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_DELETE).use {
+                assertThrows(java.io.IOException::class.java) { exporter.export() }
+            }
+            assertArrayEquals(original, Files.readAllBytes(target))
+            assertEquals(files, tmp.root.list()!!.toSet())
+            assertEquals(1, exporter.export())
+        }
+    }
+
+    @Test
+    fun cannotReplaceOpenDesktopDatabase() {
+        val file = tmp.newFile("desktop.db").toPath()
+        SqliteRepositories(file).use { db ->
+            db.filters().upsert(Filter(0, "keep"))
+            assertThrows(IllegalArgumentException::class.java) { AndroidDbExporter(db, file).export() }
+        }
+        SqliteRepositories(file).use { assertEquals("keep", it.filters().getAll().single().text) }
+    }
 
     @Test
     fun exportsAndroidCompatibleSchemaAndLibrary() {

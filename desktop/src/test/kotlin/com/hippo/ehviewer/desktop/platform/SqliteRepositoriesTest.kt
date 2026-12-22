@@ -13,11 +13,75 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
 class SqliteRepositoriesTest {
+
+    @Test
+    fun sqlIdsSurviveReloadAndOverrideStaleJson() {
+        val (repos, file) = open()
+        try {
+            val filter = Filter(0, "blocked")
+            val user = BlackList("bad")
+            val search = QuickSearch().apply { name = "old" }
+            repos.use {
+                it.filters().upsert(filter)
+                it.blackList().add(user)
+                it.quickSearch().upsert(search)
+                assertEquals(filter.id, it.filters().getAll().single().id)
+            }
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$file").use { db ->
+                db.createStatement().use {
+                    it.executeUpdate("""UPDATE filters SET data = '{"id":999,"mode":0,"text":"blocked"}'""")
+                }
+            }
+            SqliteRepositories(file).use { db ->
+                val f = db.filters().getAll().single()
+                val b = db.blackList().getAll().single()
+                val q = db.quickSearch().getAll().single()
+                assertEquals(filter.id, f.id)
+                assertEquals(user.id, b.id)
+                assertEquals(search.id, q.id)
+                db.filters().upsert(f.apply { enable = false })
+                db.blackList().add(b.apply { reason = "spam" })
+                db.quickSearch().upsert(q.apply { name = "new" })
+                assertFalse(db.filters().getAll().single().enable)
+                assertEquals("spam", db.blackList().getAll().single().reason)
+                assertEquals("new", db.quickSearch().getAll().single().name)
+                db.filters().delete(f.id!!)
+                db.blackList().remove(b.id!!)
+                db.quickSearch().delete(q.id!!)
+                assertTrue(db.filters().getAll().isEmpty())
+                assertTrue(db.blackList().getAll().isEmpty())
+                assertTrue(db.quickSearch().getAll().isEmpty())
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
+    fun rejectsNestedTransactionBeforeItCanCommitOuterChanges() {
+        val (repos, file) = open()
+        try {
+            repos.use { db ->
+                assertThrows(IllegalStateException::class.java) {
+                    db.inTransaction {
+                        db.blackList().add(BlackList("outer"))
+                        db.inTransaction { db.blackList().add(BlackList("inner")) }
+                    }
+                }
+                assertTrue(db.blackList().getAll().isEmpty())
+                db.inTransaction { db.blackList().add(BlackList("next")) }
+                assertTrue(db.blackList().contains("next"))
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
 
     private fun open(): Pair<SqliteRepositories, java.nio.file.Path> {
         val file = Files.createTempFile("ehviewer-repo", ".db")
