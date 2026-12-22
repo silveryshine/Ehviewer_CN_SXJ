@@ -21,6 +21,13 @@ internal class ArchiveTaskController(
     private var resumeRequested = false
     private var snapshot: ArchiveTask? = null
 
+    // CANCELLED is published before the worker has necessarily closed its ZIP stream.
+    val canStart: Boolean
+        get() = job == null && when (snapshot?.status) {
+            null, ArchiveTaskStatus.DONE, ArchiveTaskStatus.CANCELLED, ArchiveTaskStatus.FAILED -> true
+            ArchiveTaskStatus.DOWNLOADING, ArchiveTaskStatus.EXTRACTING, ArchiveTaskStatus.PAUSED -> false
+        }
+
     // Checkpoints run on IO. Invalidate the writer before persisting a pause or cancellation.
     private var writer: ArchiveTask? = null
 
@@ -94,11 +101,18 @@ internal class ArchiveTaskController(
             resumeRequested = true
             return
         }
-        start(current.copy(status = ArchiveTaskStatus.DOWNLOADING, message = "继续下载归档…", error = null))
+        launchAttempt(current.copy(status = ArchiveTaskStatus.DOWNLOADING, message = "继续下载归档…", error = null))
     }
 
-    fun start(task: ArchiveTask) {
-        if (job != null) return
+    fun start(task: ArchiveTask): Boolean {
+        if (!canStart) return false
+        // Only an explicit new download replaces a failed task. Resume reuses its partial ZIP.
+        snapshot?.takeIf { it.status == ArchiveTaskStatus.FAILED }?.let(store::discard)
+        launchAttempt(task)
+        return true
+    }
+
+    private fun launchAttempt(task: ArchiveTask) {
         val worker = task.copy()
         changeWriter(worker, task)
         update(task)
@@ -132,7 +146,10 @@ internal class ArchiveTaskController(
                 store.discard(worker)
                 update(worker.copy())
             }
-            current.status == ArchiveTaskStatus.CANCELLED -> store.discard(current)
+            current.status == ArchiveTaskStatus.CANCELLED -> {
+                store.discard(current)
+                update(current)
+            }
             current.status == ArchiveTaskStatus.PAUSED || failure == null -> {
                 val paused = worker.copy(status = ArchiveTaskStatus.PAUSED, message = "已暂停")
                 store.save(paused)

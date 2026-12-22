@@ -38,7 +38,10 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                 }
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 state.data?.let { data ->
-                    if (task == null && !state.active) {
+                    if (viewModel.canStartArchiveDownload) {
+                        if (task?.status == ArchiveTaskStatus.FAILED) {
+                            Text("新下载将清除失败任务的临时文件。要续传原任务，请点下方的“继续”。")
+                        }
                         Text("原档：费用 ${data.originalCost ?: "?"} · ${data.originalSize ?: "?"}")
                         Button(
                             onClick = { viewModel.startArchiveDownload(true) },
@@ -76,6 +79,10 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = viewModel::cancelArchiveDownload) { Text("取消") }
                     }
+                } else if (!viewModel.canStartArchiveDownload) {
+                    Text("正在结束上一个归档任务，请稍候…")
+                } else if (task?.status == ArchiveTaskStatus.CANCELLED) {
+                    Text("已取消")
                 } else if (state.active || state.progress != null) {
                     val progress = state.progress
                     if (progress != null) {

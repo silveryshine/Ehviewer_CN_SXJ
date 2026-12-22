@@ -386,8 +386,13 @@ class MainViewModel {
 
     private var archiveDetail: GalleryDetail? = null
     private val archiveStore = ArchiveTaskStore(DesktopBootstrap.get().configDirectory)
-    private val archiveController = ArchiveTaskController(scope, archiveStore, ::runArchiveTask) { task ->
+    private val archiveController = ArchiveTaskController(scope, archiveStore, ::runArchiveTask, ::updateArchiveTask)
+    var canStartArchiveDownload by mutableStateOf(false)
+        private set
+
+    private fun updateArchiveTask(task: ArchiveTask) {
         archiveTask = task
+        canStartArchiveDownload = archiveController.canStart
         val downloading = task.status == ArchiveTaskStatus.DOWNLOADING
         archiveUi = archiveUi?.copy(
             active = downloading || task.status == ArchiveTaskStatus.EXTRACTING,
@@ -432,6 +437,7 @@ class MainViewModel {
 
     init {
         archiveTask = archiveController.restore()
+        canStartArchiveDownload = archiveController.canStart
         scope.launch { loadTagDatabaseInternal(false) }
         scope.launch {
             val labels = withContext(Dispatchers.IO) {
@@ -1378,7 +1384,6 @@ class MainViewModel {
     fun startArchiveDownload(origin: Boolean) {
         val detail = archiveDetail ?: return
         val data = archiveUi?.data ?: return
-        if (archiveTask != null) return
         val formUrl = (if (origin) data.originalUrl else data.resampleUrl)
         if (formUrl.isNullOrEmpty()) {
             archiveUi = archiveUi?.copy(error = "该档位不可用")
@@ -1407,7 +1412,9 @@ class MainViewModel {
             status = ArchiveTaskStatus.DOWNLOADING,
             message = "准备下载归档…",
         )
-        archiveController.start(task)
+        if (!archiveController.start(task)) {
+            archiveUi = archiveUi?.copy(error = "请等待当前归档任务结束，或先取消已暂停的任务")
+        }
     }
 
     fun pauseArchiveDownload() = archiveController.pause()
