@@ -542,6 +542,13 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 新增 13 项测试。Core 88 项、Desktop 157 项全部通过，无跳过。验证了多会话交错写入、Windows 文件占用、独立 JVM 强杀、长目录名和换源边界。网络路径使用 PageFetcher 替身，未访问真实站点或手动操作客户端。
 
+### 第 6 批补充修复 · 元数据目录不可用与旧会话页数回退
+
+- [x] **M06 目录不可用时保留待写入的 Token**。模拟画廊目录暂时不可用，修复前写入会抛出空指针异常。现在 `SpiderInfo.writeNewSpiderInfoToLocal()` 获取不到目录或元数据文件引用时抛出 `IOException`，由 `SpiderQueen.persistLocked()` 捕获并保留待写状态。目录恢复后，下次持久化会重新写入。回归用例为 `SpiderQueenConcurrencyTest.missingGalleryDirectoryReportsFailureAndRetriesPendingTokens`。
+- [x] **H02 旧会话写回时保留新增页**。新会话把画廊从 2 页扩到 3 页并保存第 3 页阅读进度，旧会话随后更新第 2 页 Token。修复前页数回退到 2，第 3 页 Token 被过滤。现在在画廊锁内核对磁盘记录的 gid 和 token，匹配后取内存与磁盘页数的较大值，保留全部 3 页 Token 和最新阅读进度。若同一画廊实际缩页，`.ehviewer` 可能保留历史较大页数。回归用例为 `SpiderQueenConcurrencyTest.olderSessionPreservesAddedPagesTokensAndProgress`。
+
+以上 2 项用例均在修复前复现问题。修复后全量重跑，Core 90 项、Desktop 157 项全部通过，无跳过。
+
 ### B08 · P1　快速切换搜索或画廊详情时，较晚返回的旧请求可能覆盖当前页面或混入旧分页
 
 相关源码　[MainViewModel.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt)

@@ -291,10 +291,15 @@ public class SpiderInfo {
 
     void writeNewSpiderInfoToLocal(SpiderDen spiderDen, Set<Integer> updatedPages) throws IOException {
         validateHeader();
-        StorageRef file = spiderDen.getDownloadDir().child(SPIDER_INFO_FILENAME);
+        StorageRef directory = spiderDen.getDownloadDir();
+        if (directory == null) throw new IOException("Download directory unavailable for gallery " + gid);
+        StorageRef file = directory.child(SPIDER_INFO_FILENAME);
+        if (file == null) throw new IOException("Metadata file unavailable for gallery " + gid);
         synchronized (fileLock(gid)) {
             SpiderInfo disk = readExisting(file, gid, token);
             if (disk != null) {
+                // An older session must not truncate tokens for pages discovered since it loaded.
+                pages = Math.max(pages, disk.pages);
                 startPage = disk.startPage;
                 if (pTokenMap == null) pTokenMap = new SparseArray<>();
                 for (var entry : disk.pTokenMap.entries()) {

@@ -114,6 +114,59 @@ public class SpiderQueenConcurrencyTest {
     }
 
     @Test
+    public void missingGalleryDirectoryReportsFailureAndRetriesPendingTokens() throws IOException {
+        class OfflineStorage extends MemoryStorage {
+            boolean offline = true;
+            final MemoryRef root = new MemoryRef("download", true) {
+                @Override public StorageRef child(String name) {
+                    return offline ? null : super.child(name);
+                }
+            };
+            @Override public StorageRef downloadDir() { return root; }
+        }
+        OfflineStorage storage = new OfflineStorage();
+        GalleryInfo gallery = info(1);
+        SpiderDen den = new SpiderDen(storage, gallery);
+        SpiderInfo snapshot = new SpiderInfo();
+        snapshot.gid = gallery.gid;
+        snapshot.token = gallery.token;
+        snapshot.pages = gallery.pages;
+        assertThrows(IOException.class, () -> snapshot.writeNewSpiderInfoToLocal(den));
+
+        GalleryDetail detail = preview(0, "2222222222");
+        detail.pages = detail.SpiderInfoPages = 1;
+        try (SpiderQueen queen = new SpiderQueen(storage, gallery, new FakeFetcher(), 1)) {
+            queen.setDetail(detail);
+            storage.offline = false;
+            queen.downloadAll(new SpiderQueen.DownloadListener() {});
+        }
+        SpiderInfo saved = SpiderInfo.read(den.getDownloadDir().child(SpiderInfo.SPIDER_INFO_FILENAME));
+        assertEquals("2222222222", saved.pTokenMap.get(0));
+    }
+
+    @Test
+    public void olderSessionPreservesAddedPagesTokensAndProgress() throws IOException {
+        MemoryStorage storage = new MemoryStorage();
+        GalleryInfo gallery = info(2);
+        try (SpiderQueen older = new SpiderQueen(storage, gallery, new FakeFetcher(), 1);
+             SpiderQueen newer = new SpiderQueen(storage, info(3), new FakeFetcher(), 1)) {
+            older.setDetail(preview(0, "1111111111"));
+            GalleryDetail expanded = preview(2, "3333333333");
+            expanded.pages = expanded.SpiderInfoPages = 3;
+            newer.setDetail(expanded);
+            StorageRef file = new SpiderDen(storage, gallery).getDownloadDir().child(SpiderInfo.SPIDER_INFO_FILENAME);
+            SpiderInfo.saveProgress(file, info(3), 2);
+            older.setDetail(preview(1, "2222222222"));
+            SpiderInfo saved = SpiderInfo.read(file);
+            assertEquals(3, saved.pages);
+            assertEquals(2, saved.startPage);
+            assertEquals("1111111111", saved.pTokenMap.get(0));
+            assertEquals("2222222222", saved.pTokenMap.get(1));
+            assertEquals("3333333333", saved.pTokenMap.get(2));
+        }
+    }
+
+    @Test
     public void concurrentPreviewsOnlyReplaceTheirOwnTokens() throws IOException {
         GalleryInfo gallery = info(2);
         MemoryStorage storage = new MemoryStorage();
