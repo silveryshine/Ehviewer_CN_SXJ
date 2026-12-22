@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 /** Start, cancel and publish on the UI thread. Blocking work can outlive cancellation. */
 internal class LatestRequest(private val scope: CoroutineScope) {
     private var job: Job? = null
+    @Volatile
     var generation = 0L
         private set
 
@@ -20,7 +21,8 @@ internal class LatestRequest(private val scope: CoroutineScope) {
         job = null
     }
 
-    fun <T> start(fetch: suspend () -> T, publish: (Result<T>) -> Unit) {
+    /** Children launched by publish (e.g. a file scan) are cancelled with this request. */
+    fun <T> start(fetch: suspend () -> T, publish: CoroutineScope.(Result<T>) -> Unit) {
         cancel()
         val ticket = generation
         job = scope.launch(Dispatchers.Swing) {

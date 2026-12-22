@@ -16,6 +16,9 @@ public interface DownloadRepository {
 
     void delete(long gid);
 
+    /** Remove both rows atomically so finished-download sync cannot recreate the library entry. */
+    void deleteWithLibrary(long gid);
+
     List<DownloadLabel> getLabels();
 
     void upsertLabel(DownloadLabel label);

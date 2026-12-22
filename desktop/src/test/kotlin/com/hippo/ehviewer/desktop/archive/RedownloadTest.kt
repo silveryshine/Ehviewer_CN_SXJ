@@ -153,6 +153,88 @@ class RedownloadTest {
         assertEquals(7, repos.library().get(88)!!.lastPage)
     }
 
+    @Test fun libraryRemovalSerializesWithFinishedImportAndSurvivesReopen() {
+        repos.downloads().upsert(DownloadInfo(77).apply { state = STATE_FINISH; pages = 3 })
+        val importing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val deleting = CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            val sync = workers.submit {
+                repos.syncFinishedDownloadsToLibrary {
+                    importing.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    1
+                }
+            }
+            assertTrue(importing.await(5, TimeUnit.SECONDS))
+            val removal = workers.submit {
+                deleting.countDown()
+                engine.removeFromLibrary(77)
+            }
+            assertTrue(deleting.await(5, TimeUnit.SECONDS))
+            release.countDown()
+            sync.get(5, TimeUnit.SECONDS)
+            removal.get(5, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            workers.shutdownNow()
+        }
+        close()
+        open()
+        repos.syncFinishedDownloadsToLibrary { error("deleted task was reimported") }
+        assertNull(repos.downloads().get(77))
+        assertNull(repos.library().get(77))
+        assertNotNull(repos.library().get(42))
+    }
+
+    @Test fun failedLibraryRemovalRollsBackAndLeavesActiveTaskRunning() {
+        withActiveLabel {
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$db").use { other ->
+                other.createStatement().use { statement ->
+                    statement.executeUpdate(
+                        "CREATE TRIGGER fail_remove BEFORE DELETE ON library " +
+                            "BEGIN SELECT RAISE(ABORT, 'removal failed'); END"
+                    )
+                }
+            }
+            var notifications = 0
+            engine.setListener { notifications++ }
+            assertThrows(java.sql.SQLException::class.java) { engine.removeFromLibrary(42) }
+            assertEquals(0, notifications)
+            assertEquals(STATE_DOWNLOAD, repos.downloads().get(42)!!.state)
+            assertNotNull(repos.library().get(42))
+        }
+        assertEquals(STATE_FINISH, repos.downloads().get(42)!!.state)
+    }
+
+    @Test fun taskDeletionKeepsLibraryAndLibraryRemovalDetachesActiveTask() {
+        repos.downloads().upsert(DownloadInfo(42).apply { state = STATE_FINISH })
+        engine.delete(42)
+        assertNull(repos.downloads().get(42))
+        assertNotNull(repos.library().get(42))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fetch = {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            fresh
+        }
+        try {
+            engine.redownload(item, null, false)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            engine.removeFromLibrary(42)
+        } finally {
+            release.countDown()
+        }
+        close()
+        open()
+        repos.syncFinishedDownloadsToLibrary { error("unexpected import") }
+        assertNull(repos.downloads().get(42))
+        assertNull(repos.library().get(42))
+        assertArrayEquals(old, Files.readAllBytes(page(0)))
+    }
+
     @Test fun renameAndDeleteLabelSurviveActiveDownloadPersistence() {
         withActiveLabel { active ->
             var notifications = 0

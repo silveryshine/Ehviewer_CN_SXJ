@@ -137,6 +137,75 @@ class WatchedControllerTest {
     }
 
     @Test
+    fun returningBeforeAnEditFinishesWaitsForSuccessFailureOrCancellation() = runBlocking {
+        for (outcome in listOf("success", "failure", "cancel")) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var calls = 0
+            val controller = WatchedController(this, { true }, { "home" }, { emptyList() }) {
+                page((++calls).toLong(), null)
+            }
+            withContext(Dispatchers.Swing) { controller.enter(true) }
+            drain()
+            try {
+                withContext(Dispatchers.Swing) {
+                    controller.changeTag("old success", "old failure") {
+                        entered.complete(Unit)
+                        release.await()
+                        if (outcome == "cancel") throw CancellationException()
+                        if (outcome == "failure") error("failed")
+                    }
+                }
+                withTimeout(5000) { entered.await() }
+                withContext(Dispatchers.Swing) {
+                    controller.leave()
+                    controller.enter(false)
+                    controller.enter(true)
+                    assertFalse(controller.state.loading)
+                    assertEquals(1L, controller.state.galleries.single().gid)
+                }
+            } finally {
+                release.complete(Unit)
+            }
+            drain()
+            assertEquals(2, calls)
+            assertEquals(2L, controller.state.galleries.single().gid)
+            assertNull(controller.message)
+        }
+    }
+
+    @Test
+    fun editsAcrossVisitsShareOneRefreshAndOnlyCurrentMessage() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val controller = WatchedController(this, { true }, { "home" }, { emptyList() }) {
+            page((++calls).toLong(), null)
+        }
+        withContext(Dispatchers.Swing) { controller.enter(true) }
+        drain()
+        try {
+            withContext(Dispatchers.Swing) {
+                controller.changeTag("old", "failed") { release.await() }
+                controller.leave()
+                controller.enter(false)
+                controller.changeTag("current", "failed") {}
+            }
+            withTimeout(5000) {
+                while (withContext(Dispatchers.Swing) { controller.message != "current" }) delay(5)
+            }
+            withContext(Dispatchers.Swing) {
+                assertFalse(controller.state.loading)
+                assertEquals(1L, controller.state.galleries.single().gid)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+        drain()
+        assertEquals("current", controller.message)
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun lateTagChangeCannotRefreshOrPostMessageAfterLeaving() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

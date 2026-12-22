@@ -193,6 +193,11 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
         override fun delete(gid: Long) = execute("DELETE FROM downloads WHERE gid = ?", gid)
 
+        override fun deleteWithLibrary(gid: Long) = inTransaction {
+            delete(gid)
+            library().delete(gid)
+        }
+
         override fun getLabels(): List<DownloadLabel> =
             queryAll("SELECT data FROM download_labels ORDER BY time ASC, id ASC", DownloadLabel::class.java)
 
@@ -378,6 +383,61 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         }
 
         override fun delete(gid: Long) = execute("DELETE FROM gallery_tags WHERE gid = ?", gid)
+    }
+
+    // Import and removeFromLibrary use the same transaction lock, including the initial read.
+    internal fun syncFinishedDownloadsToLibrary(progress: (Long) -> Int) = inTransaction {
+        val dirnames = downloads().getDirnames()
+        for (info in downloads().getAll()) {
+            if (info.state != DownloadInfo.STATE_FINISH) {
+                continue
+            }
+            val existing = library().get(info.gid)
+            if (existing != null) {
+                var changed = false
+                if (existing.sourcePath == null) {
+                    existing.sourcePath = dirnames[info.gid]
+                    existing.downloadDirname = existing.sourcePath
+                    changed = true
+                }
+                if (existing.imageMode != info.imageMode) {
+                    existing.imageMode = info.imageMode
+                    changed = true
+                }
+                val knownPages = if (info.pages > 0) info.pages else info.downloaded
+                if (knownPages > 0 && existing.pages <= 0) {
+                    existing.pages = knownPages
+                    existing.total = maxOf(existing.total, knownPages)
+                    changed = true
+                }
+                if (changed) {
+                    library().upsert(existing)
+                }
+                continue
+            }
+            val item = LibraryItem(info.gid).apply {
+                token = info.token
+                title = info.title
+                titleJpn = info.titleJpn
+                thumb = info.thumb
+                category = info.category
+                posted = info.posted
+                uploader = info.uploader
+                rating = info.rating
+                simpleLanguage = info.simpleLanguage
+                val knownPages = if (info.pages > 0) info.pages else info.downloaded
+                pages = knownPages
+                total = knownPages
+                sourceType = LibraryItem.SOURCE_DOWNLOAD
+                sourcePath = dirnames[info.gid]
+                downloadDirname = sourcePath
+                label = info.label
+                addedTime = info.time
+                lastPage = progress(info.gid)
+                imageMode = info.imageMode
+            }
+            library().upsert(item)
+        }
     }
 
     internal fun updateLibraryLabel(gid: Long, label: String?) =

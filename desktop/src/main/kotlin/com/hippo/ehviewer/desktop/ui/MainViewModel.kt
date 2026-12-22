@@ -225,6 +225,8 @@ private data class LibraryLoadResult(
     val items: List<LibraryItem>,
     val tags: Map<Long, List<String>>,
     val labels: List<String>,
+    val targets: Int,
+    val cachedMissing: Set<Long>,
 )
 
 private data class LibraryLocalScan(
@@ -444,9 +446,7 @@ class MainViewModel {
     private val resolutionCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private val libraryScanCache = java.util.concurrent.ConcurrentHashMap<Long, LibraryLocalScan>()
     private var resolutionScanJob: Job? = null
-    private var libraryScanJob: Job? = null
-    @Volatile
-    private var libraryScanGeneration = 0L
+    private val libraryRequest = LatestRequest(scope)
     private val labelEdits = Mutex()
     private var labelRevision = 0L
     private var activeDownloadIds: Set<Long> = emptySet()
@@ -2113,8 +2113,7 @@ class MainViewModel {
 
     fun downloadDirectoryChanged() {
         resetReader()
-        ++libraryScanGeneration
-        libraryScanJob?.cancel()
+        libraryRequest.cancel()
         resolutionScanJob?.cancel()
         resolutionScanJob = null
         libraryScanCache.clear()
@@ -2132,78 +2131,58 @@ class MainViewModel {
 
     private fun refreshLibrary() {
         val initialLabelRevision = labelRevision
-        libraryState = libraryState.copy(loading = true, error = null)
-        scope.launch {
-            try {
-                val repos = DesktopBootstrap.get().repositories
-                val loaded = withContext(Dispatchers.IO) {
-                    // Importing thousands of finished downloads used to issue one
-                    // auto-commit per library row, which took tens of seconds.
-                    repos.inTransaction {
-                        syncFinishedDownloadsToLibrary(repos)
-                    }
-                    val list = repos.library().getAll()
-                    val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
-                    val labels = repos.downloads().getLabels().mapNotNull { it.label }
-                    LibraryLoadResult(list, tags, labels)
-                }
-                val targets = loaded.items.count { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
-                val cachedMissing = loaded.items.asSequence()
-                    .filter {
-                        it.sourceType == LibraryItem.SOURCE_DOWNLOAD &&
-                            libraryScanCache[it.gid]?.needsCompletion == true
-                    }
-                    .map { it.gid }
-                    .toSet()
-                val generation = ++libraryScanGeneration
-                withContext(Dispatchers.Swing) {
-                    mergeLibrarySnapshot(
-                        loaded.items, libraryState.items, libraryDetailItem,
-                        labelsEdited = initialLabelRevision != labelRevision,
-                    )
-                    libraryState = libraryState.copy(
-                        loading = false,
-                        items = loaded.items,
-                        tags = loaded.tags,
-                        error = null,
-                        missingLocalIds = cachedMissing,
-                        fileScanProgress = if (targets > 0) {
-                            FileScanProgress(0, targets)
-                        } else {
-                            null
-                        },
-                    )
-                    if (initialLabelRevision == labelRevision) downloadLabels = loaded.labels
-                    libraryDetailItem?.let { detail ->
-                        libraryDetailItem = loaded.items.firstOrNull { it.gid == detail.gid }
-                    }
+        val platform = DesktopBootstrap.get()
+        val repos = platform.repositories
+        libraryState = libraryState.copy(loading = true, error = null, fileScanProgress = null)
+        libraryRequest.start({
+            repos.syncFinishedDownloadsToLibrary { gid -> platform.settings().getInt(progressKey(gid), 0) }
+            val items = repos.library().getAll()
+            val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
+            val labels = repos.downloads().getLabels().mapNotNull { it.label }
+            val targets = items.count { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
+            val cachedMissing = items.asSequence()
+                .filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD && libraryScanCache[it.gid]?.needsCompletion == true }
+                .map { it.gid }
+                .toSet()
+            LibraryLoadResult(items, tags, labels, targets, cachedMissing)
+        }) { result ->
+            result.onSuccess { loaded ->
+                val generation = libraryRequest.generation
+                mergeLibrarySnapshot(
+                    loaded.items, libraryState.items, libraryDetailItem,
+                    labelsEdited = initialLabelRevision != labelRevision,
+                )
+                libraryState = libraryState.copy(
+                    loading = false,
+                    items = loaded.items,
+                    tags = loaded.tags,
+                    error = null,
+                    missingLocalIds = loaded.cachedMissing,
+                    fileScanProgress = if (loaded.targets > 0) FileScanProgress(0, loaded.targets) else null,
+                )
+                if (initialLabelRevision == labelRevision) downloadLabels = loaded.labels
+                libraryDetailItem?.let { detail ->
+                    libraryDetailItem = loaded.items.firstOrNull { it.gid == detail.gid }
                 }
                 logger.info("library loaded: {} items", loaded.items.size)
-                libraryScanJob?.cancel()
-                if (targets > 0) {
-                    libraryScanJob = scope.launch(Dispatchers.IO) {
+                if (loaded.targets > 0) {
+                    // This launch is a child of the accepted request, not the view model scope.
+                    launch(Dispatchers.IO) {
                         scanLibraryLocalState(repos, loaded.items, generation)
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.error("library load failed", e)
-                withContext(Dispatchers.Swing) {
-                    libraryState = libraryState.copy(
-                        loading = false,
-                        error = "加载本地库失败：${e.message ?: e.javaClass.simpleName}",
-                        fileScanProgress = null,
-                    )
-                }
+            }.onFailure { error ->
+                logger.error("library load failed", error)
+                libraryState = libraryState.copy(
+                    loading = false,
+                    error = "加载本地库失败：${error.message ?: error.javaClass.simpleName}",
+                    fileScanProgress = null,
+                )
             }
         }
     }
 
-    /**
-     * 后台单次遍历下载目录：统计本地页号、缺页，并刷新图片模式缓存。
-     * 每处理一批条目通过 Swing 增量发布，避免阻塞本地库首屏。
-     */
+    /** Scan downloaded pages off the UI thread and publish progress in batches. */
     private suspend fun scanLibraryLocalState(
         repos: SqliteRepositories,
         items: List<LibraryItem>,
@@ -2218,12 +2197,13 @@ class MainViewModel {
         var lastPublish = 0L
 
         fun flushPending() {
-            if (pendingWrites.isEmpty() || generation != libraryScanGeneration) return
+            if (pendingWrites.isEmpty() || generation != libraryRequest.generation) return
             val batch = ArrayList(pendingWrites)
             pendingWrites.clear()
             runCatching {
                 repos.inTransaction {
                     for (item in batch) {
+                        if (generation != libraryRequest.generation) break
                         // A repair or replacement may have committed since the scan started.
                         val current = repos.library().get(item.gid) ?: continue
                         if (current.imageMode == DownloadInfo.IMAGE_MODE_UNKNOWN) {
@@ -2238,10 +2218,12 @@ class MainViewModel {
         try {
             for ((index, item) in targets.withIndex()) {
                 coroutineContext.ensureActive()
-                if (generation != libraryScanGeneration) return
+                if (generation != libraryRequest.generation) return
                 val scan = runCatching {
-                    scanLocalLibraryItem(item, downloadInfos[item.gid], reuseVerifiedPages = true)
+                    scanLocalLibraryItem(item, downloadInfos[item.gid], reuseVerifiedPages = true, generation = generation)
                 }.getOrNull()
+                coroutineContext.ensureActive()
+                if (generation != libraryRequest.generation) return
                 if (scan != null) {
                     if (scan.needsCompletion) missing.add(item.gid) else missing.remove(item.gid)
                     scan.resolvedImageMode?.let { mode ->
@@ -2259,7 +2241,7 @@ class MainViewModel {
                     val snapshot = missing.toSet()
                     val progress = if (done == targets.size) null else FileScanProgress(done, targets.size)
                     withContext(Dispatchers.Swing) {
-                        if (generation == libraryScanGeneration) {
+                        if (generation == libraryRequest.generation) {
                             libraryState = libraryState.copy(
                                 missingLocalIds = snapshot,
                                 fileScanProgress = progress,
@@ -2275,7 +2257,7 @@ class MainViewModel {
                 missing.size,
             )
             withContext(Dispatchers.Swing) {
-                if (generation == libraryScanGeneration) {
+                if (generation == libraryRequest.generation) {
                     libraryState = libraryState.copy(
                         missingLocalIds = missing.toSet(),
                         fileScanProgress = null,
@@ -2287,7 +2269,7 @@ class MainViewModel {
         } catch (e: Exception) {
             logger.warn("library local scan failed", e)
             withContext(Dispatchers.Swing) {
-                if (generation == libraryScanGeneration) {
+                if (generation == libraryRequest.generation) {
                     libraryState = libraryState.copy(
                         missingLocalIds = missing.toSet(),
                         fileScanProgress = null,
@@ -2303,6 +2285,7 @@ class MainViewModel {
         item: LibraryItem,
         downloadInfo: DownloadInfo?,
         reuseVerifiedPages: Boolean = false,
+        generation: Long = libraryRequest.generation,
     ): LibraryLocalScan {
         val platform = DesktopBootstrap.get()
         val storage = platform.storage()
@@ -2368,7 +2351,11 @@ class MainViewModel {
             missingPages = missingPages,
             needsCompletion = needsCompletion,
             resolvedImageMode = mode,
-        ).also { if (storage === platform.storage()) libraryScanCache[item.gid] = it }
+        ).also { scan ->
+            libraryScanCache.compute(item.gid) { _, previous ->
+                if (generation == libraryRequest.generation && storage === platform.storage()) scan else previous
+            }
+        }
     }
 
     fun refreshLibraryTags() {
@@ -2451,61 +2438,6 @@ class MainViewModel {
         }
     }
 
-    private fun syncFinishedDownloadsToLibrary(repos: com.hippo.ehviewer.core.repo.Repositories) {
-        val dirnames = repos.downloads().getDirnames()
-        val settings = DesktopBootstrap.get().settings()
-        for (info in repos.downloads().getAll()) {
-            if (info.state != DownloadInfo.STATE_FINISH) {
-                continue
-            }
-            val existing = repos.library().get(info.gid)
-            if (existing != null) {
-                var changed = false
-                if (existing.sourcePath == null) {
-                    existing.sourcePath = dirnames[info.gid]
-                    existing.downloadDirname = existing.sourcePath
-                    changed = true
-                }
-                if (existing.imageMode != info.imageMode) {
-                    existing.imageMode = info.imageMode
-                    changed = true
-                }
-                val knownPages = if (info.pages > 0) info.pages else info.downloaded
-                if (knownPages > 0 && existing.pages <= 0) {
-                    existing.pages = knownPages
-                    existing.total = maxOf(existing.total, knownPages)
-                    changed = true
-                }
-                if (changed) {
-                    repos.library().upsert(existing)
-                }
-                continue
-            }
-            val item = LibraryItem(info.gid).apply {
-                token = info.token
-                title = info.title
-                titleJpn = info.titleJpn
-                thumb = info.thumb
-                category = info.category
-                posted = info.posted
-                uploader = info.uploader
-                rating = info.rating
-                simpleLanguage = info.simpleLanguage
-                val knownPages = if (info.pages > 0) info.pages else info.downloaded
-                pages = knownPages
-                total = knownPages
-                sourceType = LibraryItem.SOURCE_DOWNLOAD
-                sourcePath = dirnames[info.gid]
-                downloadDirname = sourcePath
-                label = info.label
-                addedTime = info.time
-                lastPage = settings.getInt(progressKey(info.gid), 0)
-                imageMode = info.imageMode
-            }
-            repos.library().upsert(item)
-        }
-    }
-
     fun openLibraryItem(item: LibraryItem) {
         if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
             openReader(item)
@@ -2557,40 +2489,49 @@ class MainViewModel {
 
     fun removeLibraryItems(items: List<LibraryItem>, deleteFiles: Boolean = false) {
         if (items.isEmpty()) return
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val platform = DesktopBootstrap.get()
-                val library = platform.repositories.library()
+        scope.launch(Dispatchers.Swing) {
+            val (removed, failed) = withContext(Dispatchers.IO) {
                 val engine = engine()
-                var removed = 0
+                val removed = HashSet<Long>()
                 val failed = ArrayList<String>()
                 for (item in items) {
-                    if (deleteFiles && !deleteLibraryFiles(item)) {
+                    coroutineContext.ensureActive()
+                    try {
+                        if (deleteFiles && !deleteLibraryFiles(item)) {
+                            failed.add(item.title ?: item.gid.toString())
+                            continue
+                        }
+                        engine.removeFromLibrary(item.gid)
+                        removed.add(item.gid)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        logger.warn("Failed to remove library item gid={}", item.gid, error)
                         failed.add(item.title ?: item.gid.toString())
-                        continue
                     }
-                    library.delete(item.gid)
-                    engine.delete(item.gid)
-                    removed++
                 }
                 removed to failed
             }
+            // A failed follow-up query must not leave successfully removed rows on screen.
+            libraryRequest.cancel()
+            removed.forEach { libraryScanCache.remove(it) }
+            if (libraryDetailItem?.gid in removed) libraryDetailItem = null
+            if ((route as? Route.LibraryDetail)?.gid in removed) route = Route.Library
             libraryState = libraryState.copy(
+                items = libraryState.items.filterNot { it.gid in removed },
+                missingLocalIds = libraryState.missingLocalIds - removed,
                 message = buildString {
                     append(if (deleteFiles) "已删除文件并移出库：" else "已移出库：")
-                    append(result.first)
+                    append(removed.size)
                     append(" 项")
-                    if (result.second.isNotEmpty()) {
-                        append("，失败 ${result.second.size} 项：")
-                        append(result.second.take(3).joinToString("、"))
+                    if (failed.isNotEmpty()) {
+                        append("，失败 ${failed.size} 项：")
+                        append(failed.take(3).joinToString("、"))
                     }
                     if (!deleteFiles) append("（文件保留）")
                 },
             )
-            withContext(Dispatchers.Swing) {
-                if (route == Route.Library || route is Route.LibraryDetail) loadLibrary()
-                else refreshLibrary()
-            }
+            refreshLibrary()
         }
     }
 

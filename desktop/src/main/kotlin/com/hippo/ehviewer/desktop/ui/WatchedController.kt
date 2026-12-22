@@ -8,6 +8,7 @@ import com.hippo.ehviewer.client.parser.GalleryListParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
@@ -32,7 +33,6 @@ internal class WatchedController(
 
     fun enter(refresh: Boolean) {
         visit++
-        pendingEdits = 0
         active = true
         message = null
         if (refresh || needsRefresh || !loggedIn()) reload()
@@ -53,11 +53,16 @@ internal class WatchedController(
             return
         }
         needsRefresh = true
+        if (pendingEdits > 0) {
+            request.cancel()
+            state = state.copy(loading = false)
+            return
+        }
         load(firstUrl(), append = false)
     }
 
     fun more() {
-        if (!active || state.loading) return
+        if (!active || state.loading || pendingEdits > 0) return
         val url = state.nextHref ?: return
         load(url, append = true)
     }
@@ -103,20 +108,18 @@ internal class WatchedController(
         pendingEdits++
         needsRefresh = true
         scope.launch(Dispatchers.Swing) {
-            val result = try {
+            try {
                 withContext(Dispatchers.IO) { change() }
-                success
+                if (visit == ticket && edit == latestEdit) message = success
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                "$failure：${error.message}"
+                if (visit == ticket && edit == latestEdit) message = "$failure：${error.message}"
             } finally {
-                if (visit == ticket) pendingEdits--
+                // Edits survive navigation. Only messages belong to the originating visit.
+                pendingEdits--
+                if (pendingEdits == 0 && active && scope.isActive) reload()
             }
-            if (visit != ticket) return@launch
-            if (edit == latestEdit) message = result
-            // An older edit may be the last to reach the server. Read once after all have settled.
-            if (pendingEdits == 0) reload()
         }
     }
 }

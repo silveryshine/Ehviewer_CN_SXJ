@@ -688,6 +688,11 @@ public class DownloadEngineTest {
         }
 
         @Override
+        public void deleteWithLibrary(long gid) {
+            delete(gid);
+        }
+
+        @Override
         public List<DownloadLabel> getLabels() {
             return Collections.emptyList();
         }

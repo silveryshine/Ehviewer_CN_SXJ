@@ -327,10 +327,21 @@ public final class DownloadEngine implements AutoCloseable {
     }
 
     public synchronized void delete(long gid) {
+        mRepositories.downloads().delete(gid);
+        detachDeletedTask(gid);
+    }
+
+    /** Only the library removal action should delete the library row as well. */
+    public synchronized void removeFromLibrary(long gid) {
+        // Same lock order as persist(): commit before removing or cancelling in-memory tasks.
+        mRepositories.downloads().deleteWithLibrary(gid);
+        detachDeletedTask(gid);
+    }
+
+    private void detachDeletedTask(long gid) {
         mTasks.remove(gid);
         if (mActive != null && mActive.task.info.gid == gid) mActive.cancel();
         mQueue.remove(gid);
-        mRepositories.downloads().delete(gid);
         notifyChanged();
     }
 
