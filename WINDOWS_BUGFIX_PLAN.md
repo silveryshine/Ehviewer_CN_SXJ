@@ -24,11 +24,12 @@
 | 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
 | 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
 | 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
-| 待修复或防御性加固 | 14 | B05、B08、B09、第二轮其余 9 项及 F01、F02 |
+| 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分也已完成，按一项计入待办） |
+| 待修复或防御性加固 | 11 | B08、B09、H02、M01、M03、M05、M06（画廊元数据）、M10、L05、L06、F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前四批已完成，下一步处理第 5 批配置与数据目录安全。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前五批已完成，下一步处理第 6 批图片下载与 Spider 元数据。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -68,7 +69,7 @@ P0 涉及文件丢失、启动阻塞或确定的数据错误，P1 影响核心�
 
 ### 尚未确认的产品选择
 
-B05 的暂停任务处理为建议，B10 的混合档位规则见第 4 批修复结果。先保持旧库可读、已有文件可恢复，在对应测试中写明所选行为。涉及丢弃用户数据、改变导出格式或新增不可逆迁移时，先确认具体规则。L02、M11 不计入本轮待办。
+B05 的暂停任务规则见第 5 批修复结果，B10 的混合档位规则见第 4 批修复结果。先保持旧库可读、已有文件可恢复，在对应测试中写明所选行为。涉及丢弃用户数据、改变导出格式或新增不可逆迁移时，先确认具体规则。L02、M11 不计入本轮待办。
 
 **验证依据** 上轮已用临时数据库复现 H01、H04、H05、M08、M09。M08 通过构造嵌套调用复现，当前未发现生产调用链嵌套。其余项来自源码和调用时序核对，竞态与故障场景需补可重复测试。未勾选的验收条件仍为待执行目标。
 
@@ -432,7 +433,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　普通下载、补全、重下和 Spider 元数据在每轮任务中使用同一份目录配置。切换与入队、恢复互斥，等待中、运行中、旧写入未退出或替换尚未恢复时阻止切换并说明原因。明确暂停任务的恢复规则，切换成功后刷新目录扫描与分辨率缓存。保留目录边界和链接检查。
 
-- [ ] **验收 F02**　先在目录 A 初始化引擎，再通过设置切换到 B，保持进程运行。验证普通下载、补全、两个重下入口及阅读、扫描均使用 B，A 中同 gid 的文件逐字节不变。覆盖切换与旧写入、暂停恢复及入队并发，重启后仍使用 B。
+- [x] **验收 F02**　先在目录 A 初始化引擎，再通过设置切换到 B，保持进程运行。验证普通下载、补全、两个重下入口及阅读、扫描均使用 B，A 中同 gid 的文件逐字节不变。覆盖切换与旧写入、暂停恢复及入队并发，重启后仍使用 B。
 
 ### B05 · P1　迁移数据目录中断后重试，客户端会把半成品当成完整库，漏掉 Cookie、设置或标签
 
@@ -444,7 +445,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`DesktopDataDirectoryMigration.kt` 区分未完成迁移和用户已有库。用暂存及完成标记，校验数据库、Cookie、设置、标签后再切换。对暂停归档建议先阻止切换并说明原因，或完整迁移任务与 ZIP 并重定位路径。
 
-- [ ] **验收 B05**　逐步注入失败后重试，验证源目录可用、目标数据齐全，已有目标库不被覆盖，暂停任务不丢失。
+- [x] **验收 B05**　逐步注入失败后重试，验证源目录可用、目标数据齐全，已有目标库不被覆盖，暂停任务不丢失。
 
 ### H06 · P1　保留当前数据目录并更改下载路径后，再保存其他设置可能把下载路径改回旧值
 
@@ -456,7 +457,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　同一数据目录通过运行中的设置存储写入，保持重启生效约定。
 
-- [ ] **验收 H06**　修改下载路径后再修改其他设置，重启确认两项均生效，当前任务未中途换目录。
+- [x] **验收 H06**　修改下载路径后再修改其他设置，重启确认两项均生效，当前任务未中途换目录。
 
 ### M06 · P1　保存设置或画廊元数据时异常退出，可能截断 `settings.properties` 或 `.ehviewer`
 
@@ -468,7 +469,17 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`PropertiesKeyValueStore.kt` 和 `SpiderInfo.java` 写前校验，使用唯一临时文件，关闭成功后安全替换，写入异常不能被吞掉后继续发布。
 
-- [ ] **验收 M06**　模拟空 token、写入失败和强杀，旧文件仍能完整读取。
+- [x] **验收 M06（设置）**　模拟写入、关闭、替换失败和强杀，确认旧文件可读，内存不保留失败值。
+- [ ] **验收 M06（画廊元数据）**　第 6 批处理 `.ehviewer`，模拟空 token、写入失败和强杀，旧文件仍能完整读取。
+
+### 第 5 批修复结果
+
+- **M06 设置部分**　`settings.properties` 和 `data-dir.txt` 使用同目录唯一临时文件，关闭后原子替换。文件系统不支持原子替换时返回失败。设置存储在发布成功后才更新内存。常规异常清理临时文件，强杀可能留下未发布的临时文件。
+- **H06**　应用数据目录对话框选择当前目录时通过运行中的设置存储保存下载路径，重启后生效。指针写入失败时尝试恢复旧设置，其他设置继续持久化。
+- **F02**　设置页直接选择下载目录时立即生效，不搬迁原文件。平台复用已有下载引擎，在队列锁内一起切换 Storage 和重下根目录。Spider 元数据的读取与写入使用同一份 Storage。清空阅读会话、扫描和分辨率缓存并刷新界面。运行、排队、暂停、旧写入未退出、仍有归档记录或替换未恢复时拒绝实时切换。
+- **B05**　迁移前阻止未清理的归档任务，迁移中禁止创建新归档。先在目标的唯一暂存目录校验 SQLite、Cookie、设置和标签，成功后发布为 `.ehviewer-migration`。按 Cookie、设置、标签、主库的顺序发布，最后更新指针。重试核对来源与文件冲突后继续发布。未标记的已有数据库仅校验复用，下载路径按用户选择更新。准备阶段强杀可能留下未发布的 `.ehviewer-copy-*` 目录，重试不会把它当成数据库。
+
+新增 13 项自动化测试。Core 81 项、Desktop 151 项通过，无失败或跳过。覆盖九个迁移中断点、Windows 文件占用、独立 JVM 写设置时强杀、在同一引擎切换目录以及入队并发。使用临时目录、真实 SQLite 和替代网络请求，未手动操作客户端或访问真实站点。
 
 ### H02 · P1　续传画廊时，`SpiderQueen` 只读 `.ehviewer` 文件头，可能用不完整的页面 Token 表覆盖原记录
 
@@ -494,7 +505,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 - [ ] **验收 M05**　验证长标题、特殊字符和既有目录均可继续下载。
 
-回归入口为 `DesktopDataDirectoryMigrationTest`、`SpiderInfoTest`、`SpiderDenTest`，新增设置文件故障注入测试。
+目录与设置回归入口为 `DesktopDataDirectoryMigrationTest`、`DownloadDirectorySwitchTest` 和 `PropertiesKeyValueStoreTest`。画廊元数据与文件名回归入口为 `SpiderInfoTest`、`SpiderDenTest`。
 
 ### 迁移中断与写盘测试
 
@@ -640,8 +651,10 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*RedownloadTest" --tests "*ArchiveInstallerTest" --configure-on-demand
 # H03、M02、M04、M03、H02、M05 和重下相关的核心回归
 .\gradlew.bat :core:test --tests "*DownloadEngineTest" --tests "*SpiderQueen*Test" --tests "*SpiderInfoTest" --tests "*SpiderDenTest" --configure-on-demand
-# 目录切换、阅读缓存及阅读会话回归
-.\gradlew.bat :desktop:test --tests "*DesktopDataDirectoryMigrationTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
+# M06 设置、H06、F02、B05
+.\gradlew.bat :desktop:test --tests "*DownloadDirectorySwitchTest" --tests "*PropertiesKeyValueStoreTest" --tests "*DesktopDataDirectoryMigrationTest" --configure-on-demand
+# 目录选择、阅读缓存及阅读会话回归
+.\gradlew.bat :desktop:test --tests "*DesktopDataDirectoriesTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
 ```
 
 每批先补失败用例，记录基线的失败断言，再修复并运行相关测试。文件测试使用独立临时目录，竞态测试用阻塞点控制顺序，设置等待超时并在 finally 释放阻塞。强杀仅针对测试启动的子进程。合并前执行两个模块的完整测试。
@@ -670,3 +683,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 | M04 | 本轮工作区 | 重复入队，旧回调覆盖新状态 | `queueIsUniqueAcrossPauseResumeEnqueueAndRestore`、`rapidResumeDoesNotReviveCancelledAttempt` 通过 | 覆盖排序、重复恢复和连续 10 次暂停恢复 |
 | B06 | 本轮工作区 | 先删除旧文件，写入失败可能丢失原画廊 | `RedownloadTest`、`processDeathDuringRedownloadRestoresBothOriginals` 通过 | 覆盖旧写入迟到、文件占用、断网、取消、写入失败、事务冲突、提交失败与替换中强杀 |
 | B10 | 本轮工作区 | 补全入队即改写整本档位 | `repairOneOfHundredPersistsMixedModeAcrossRestart` 等通过 | 覆盖同档、混合、全部缺页、部分失败、回退来源、重启续传和重下方向 |
+| M06（设置） | 本轮工作区 | 覆盖写盘失败，失败值仍留在内存 | `PropertiesKeyValueStoreTest` 写入、关闭、替换异常和强杀用例通过 | 画廊元数据留到第 6 批 |
+| H06 | 本轮工作区 | 保存其他设置后下载路径回退 | `sameDirectoryKeepsNextLaunchPathAcrossOtherWrites`、`pointerFailureRestoresLiveAndPersistedSetting` 通过 | 保持重启生效 |
+| F02 | 本轮工作区 | 引擎和重下根路径仍指向旧目录 | `DownloadDirectorySwitchTest` 三项通过 | 覆盖普通下载、补全、两个重下入口、暂停及入队并发 |
+| B05 | 本轮工作区 | 迁移半成品误判为已有库 | `DesktopDataDirectoryMigrationTest` 中断重试、已有库冲突与归档互斥用例通过 | 保留旧目录，迁移不会复制进行中或暂停的归档 |

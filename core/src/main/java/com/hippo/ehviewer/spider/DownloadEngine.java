@@ -45,8 +45,9 @@ public final class DownloadEngine implements AutoCloseable {
                      Runnable checkActive, Consumer<Runnable> commit) throws Exception;
     }
 
-    private final PageReplacement mReplacement;
-    private final Storage mStorage;
+    // Swapped together only while the worker is idle, under the queue lock.
+    private PageReplacement mReplacement;
+    private Storage mStorage;
     private final Repositories mRepositories;
     private final PageFetcher mFetcher;
     private final int mPageThreads;
@@ -93,6 +94,15 @@ public final class DownloadEngine implements AutoCloseable {
             return thread;
         });
         mWorker.execute(this::workerLoop);
+    }
+
+    public synchronized void switchStorage(Storage storage, PageReplacement replacement, Runnable save) {
+        if (!mRunning || mActive != null || !mQueue.isEmpty()) {
+            throw new IllegalStateException("下载任务正在运行、排队或停止，请等待任务结束后再切换目录");
+        }
+        save.run();
+        mStorage = storage;
+        mReplacement = replacement;
     }
 
     public void setListener(Listener listener) {

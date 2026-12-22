@@ -144,7 +144,7 @@ fun main(args: Array<String>) {
         DesktopTray(
             onShow = { visible = true },
             onExit = {
-                DesktopDownloads.close()
+                platform.downloads.close()
                 exitApplication()
             },
         )

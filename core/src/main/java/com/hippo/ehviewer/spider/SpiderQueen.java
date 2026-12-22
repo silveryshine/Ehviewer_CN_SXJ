@@ -68,6 +68,7 @@ public final class SpiderQueen implements AutoCloseable {
     private final GalleryInfo mGalleryInfo;
     private final boolean mStaging;
     private final PageFetcher mFetcher;
+    private final Storage mStorage;
     private final SpiderDen mSpiderDen;
     private final ExecutorService mExecutor;
     private final boolean mDownloadOriginImage;
@@ -110,6 +111,7 @@ public final class SpiderQueen implements AutoCloseable {
         mStaging = staging;
         mGalleryInfo = galleryInfo;
         mFetcher = fetcher;
+        mStorage = storage;
         mSpiderDen = new SpiderDen(storage, galleryInfo);
         mPages = galleryInfo.pages > 0 ? galleryInfo.pages : -1;
         mDownloadOriginImage = downloadOriginImage;
@@ -489,7 +491,7 @@ public final class SpiderQueen implements AutoCloseable {
         if (mSpiderInfo != null) {
             return mSpiderInfo;
         }
-        SpiderInfo info = SpiderInfo.getSpiderInfo(mGalleryInfo);
+        SpiderInfo info = SpiderInfo.getSpiderInfo(mGalleryInfo, mStorage);
         if (info == null) {
             info = new SpiderInfo();
             info.gid = mGalleryInfo.gid;

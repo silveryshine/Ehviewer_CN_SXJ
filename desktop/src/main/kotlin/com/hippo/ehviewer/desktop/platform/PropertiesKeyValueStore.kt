@@ -1,27 +1,39 @@
 package com.hippo.ehviewer.desktop.platform
 
 import com.hippo.ehviewer.core.platform.KeyValueStore
+import java.io.OutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Properties
 
-/**
- * 基于 java.util.Properties 的设置存储。文件很小，每次写入直接落盘，保证异常退出不丢配置。
- */
-class PropertiesKeyValueStore(private val file: Path) : KeyValueStore {
+// Fail closed if the filesystem cannot replace atomically. Never truncate the live file.
+internal fun writeAtomically(
+    file: Path,
+    open: (Path) -> OutputStream = { Files.newOutputStream(it) },
+    write: (OutputStream) -> Unit,
+) {
+    val target = file.toAbsolutePath()
+    Files.createDirectories(target.parent)
+    val temp = Files.createTempFile(target.parent, ".${target.fileName}-", ".tmp")
+    try {
+        open(temp).use(write)
+        Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING)
+    } catch (failure: Throwable) {
+        runCatching { Files.deleteIfExists(temp) }.exceptionOrNull()?.let(failure::addSuppressed)
+        throw failure
+    }
+}
 
-    private val properties = Properties()
+class PropertiesKeyValueStore(private val file: Path) : KeyValueStore {
+    private var properties = Properties()
 
     init {
-        if (Files.exists(file)) {
+        if (!Files.notExists(file, NOFOLLOW_LINKS)) {
             Files.newInputStream(file).use { properties.load(it) }
         }
-    }
-
-    @Synchronized
-    private fun persist() {
-        file.parent?.let { Files.createDirectories(it) }
-        Files.newOutputStream(file).use { properties.store(it, "EhViewer settings") }
     }
 
     @Synchronized
@@ -29,37 +41,17 @@ class PropertiesKeyValueStore(private val file: Path) : KeyValueStore {
 
     @Synchronized
     override fun putString(key: String, value: String?) {
-        if (value == null) properties.remove(key) else properties.setProperty(key, value)
-        persist()
+        val next = Properties().apply { putAll(properties) }
+        if (value == null) next.remove(key) else next.setProperty(key, value)
+        writeAtomically(file) { next.store(it, "EhViewer settings") }
+        properties = next
     }
 
-    @Synchronized
-    override fun getInt(key: String, def: Int): Int = properties.getProperty(key)?.toIntOrNull() ?: def
-
-    @Synchronized
-    override fun putInt(key: String, value: Int) {
-        properties.setProperty(key, value.toString()); persist()
-    }
-
-    @Synchronized
-    override fun getLong(key: String, def: Long): Long = properties.getProperty(key)?.toLongOrNull() ?: def
-
-    @Synchronized
-    override fun putLong(key: String, value: Long) {
-        properties.setProperty(key, value.toString()); persist()
-    }
-
-    @Synchronized
-    override fun getBoolean(key: String, def: Boolean): Boolean =
-        properties.getProperty(key)?.toBooleanStrictOrNull() ?: def
-
-    @Synchronized
-    override fun putBoolean(key: String, value: Boolean) {
-        properties.setProperty(key, value.toString()); persist()
-    }
-
-    @Synchronized
-    override fun remove(key: String) {
-        properties.remove(key); persist()
-    }
+    override fun getInt(key: String, def: Int): Int = getString(key, null)?.toIntOrNull() ?: def
+    override fun putInt(key: String, value: Int) = putString(key, value.toString())
+    override fun getLong(key: String, def: Long): Long = getString(key, null)?.toLongOrNull() ?: def
+    override fun putLong(key: String, value: Long) = putString(key, value.toString())
+    override fun getBoolean(key: String, def: Boolean): Boolean = getString(key, null)?.toBooleanStrictOrNull() ?: def
+    override fun putBoolean(key: String, value: Boolean) = putString(key, value.toString())
+    override fun remove(key: String) = putString(key, null)
 }

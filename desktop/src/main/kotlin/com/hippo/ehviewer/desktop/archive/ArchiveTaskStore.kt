@@ -20,6 +20,7 @@ internal class ArchiveTaskStore(
 ) {
     private companion object {
         val lock = Any()
+        val changingDirectories = mutableSetOf<Path>()
         val log = LoggerFactory.getLogger(ArchiveTaskStore::class.java)
         val zipName = Regex("""[0-9]+-[0-9]+\.zip""")
     }
@@ -72,8 +73,25 @@ internal class ArchiveTaskStore(
         task
     }
 
+    // Starting or resuming a download publishes its task file before opening the ZIP.
+    fun <T> withoutTask(block: () -> T): T {
+        synchronized(lock) {
+            check(Files.notExists(file, NOFOLLOW_LINKS)) {
+                "有未清理的归档任务，请先完成或取消任务再切换目录"
+            }
+            check(changingDirectories.add(root)) { "正在切换目录，请稍后重试" }
+        }
+        // A database backup can take minutes. Do not block the UI's save() on disk I/O.
+        try {
+            return block()
+        } finally {
+            synchronized(lock) { changingDirectories.remove(root) }
+        }
+    }
+
     fun save(task: ArchiveTask, replacing: ArchiveTask? = null): Result<Unit> = synchronized(lock) {
         try {
+            check(root !in changingDirectories) { "正在切换目录，请稍后再下载归档" }
             Files.createDirectories(root)
             val temp = Files.createTempFile(root, "archive_task-", ".tmp")
             try {

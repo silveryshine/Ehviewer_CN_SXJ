@@ -71,6 +71,7 @@ fun SettingsPane(viewModel: MainViewModel) {
     var message by remember { mutableStateOf<String?>(null) }
     var fileWins by remember { mutableStateOf(false) }
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
+    var directoryMessage by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(CoreSettings.isLogin()) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -177,11 +178,22 @@ fun SettingsPane(viewModel: MainViewModel) {
             Text("目录：$downloadDir", style = MaterialTheme.typography.bodyMedium)
             Button(onClick = {
                 chooseDirectory()?.let { dir ->
-                    platform.updateDownloadDirectory(dir.toPath())
-                    downloadDir = platform.currentDownloadDirectory()
-                    message = "下载目录已更新：$downloadDir"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { platform.updateDownloadDirectory(dir.toPath()) }
+                        }
+                        directoryMessage = result.fold(
+                            onSuccess = {
+                                downloadDir = platform.currentDownloadDirectory()
+                                viewModel.downloadDirectoryChanged()
+                                "下载目录已更新，原目录中的文件未移动。"
+                            },
+                            onFailure = { "切换失败：${it.message ?: it.javaClass.simpleName}" },
+                        )
+                    }
                 }
             }) { Text("选择目录") }
+            directoryMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("下载原图")
                 Spacer(Modifier.width(16.dp))

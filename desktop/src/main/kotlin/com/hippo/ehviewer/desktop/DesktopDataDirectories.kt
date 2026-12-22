@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.desktop
 
+import com.hippo.ehviewer.desktop.platform.writeAtomically
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -124,8 +125,7 @@ internal fun readConfiguredDesktopDataDirectory(): Path? {
 internal fun saveConfiguredDesktopDataDirectory(directory: Path): Path {
     val pointer = desktopDataDirectoryPointerFile()
         ?: throw IOException("Cannot locate the application directory for $DATA_DIRECTORY_FILE")
-    Files.createDirectories(pointer.parent)
-    Files.writeString(pointer, directory.toAbsolutePath().normalize().toString() + "\n")
+    writeAtomically(pointer) { it.write((directory.toAbsolutePath().normalize().toString() + "\n").toByteArray()) }
     return pointer
 }
 

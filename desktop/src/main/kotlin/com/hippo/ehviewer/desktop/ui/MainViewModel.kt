@@ -2167,6 +2167,19 @@ class MainViewModel {
         }
     }
 
+    fun downloadDirectoryChanged() {
+        resetReader()
+        ++libraryScanGeneration
+        libraryScanJob?.cancel()
+        resolutionScanJob?.cancel()
+        resolutionScanJob = null
+        libraryScanCache.clear()
+        resolutionCache.clear()
+        downloadResolutions = emptyMap()
+        refreshDownloads()
+        refreshLibrary()
+    }
+
     fun loadLibrary() {
         route = Route.Library
         refreshLibrary()
@@ -2255,7 +2268,7 @@ class MainViewModel {
         var lastPublish = 0L
 
         fun flushPending() {
-            if (pendingWrites.isEmpty()) return
+            if (pendingWrites.isEmpty() || generation != libraryScanGeneration) return
             val batch = ArrayList(pendingWrites)
             pendingWrites.clear()
             runCatching {
@@ -2405,7 +2418,7 @@ class MainViewModel {
             missingPages = missingPages,
             needsCompletion = needsCompletion,
             resolvedImageMode = mode,
-        ).also { libraryScanCache[item.gid] = it }
+        ).also { if (storage === platform.storage()) libraryScanCache[item.gid] = it }
     }
 
     fun refreshLibraryTags() {
@@ -2852,6 +2865,7 @@ class MainViewModel {
                 for (info in pending) {
                     ensureActive()
                     val value = probeResolution(info) ?: continue
+                    ensureActive()
                     resolutionCache[info.gid] = value
                     sincePublish++
                     if (sincePublish >= 32) {
@@ -3222,7 +3236,7 @@ class MainViewModel {
     }
 
     private fun engine(): DownloadEngine {
-        val created = com.hippo.ehviewer.desktop.DesktopDownloads.get()
+        val created = DesktopBootstrap.get().downloads.get()
         created.setListener { refreshDownloads() }
         return created
     }

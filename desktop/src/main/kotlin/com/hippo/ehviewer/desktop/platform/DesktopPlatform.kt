@@ -1,5 +1,9 @@
 package com.hippo.ehviewer.desktop.platform
 
+import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.desktop.DesktopDownloads
+import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
+import com.hippo.ehviewer.desktop.isStrictWritableDirectory
 import com.hippo.ehviewer.core.http.OkHttpCookieJar
 import com.hippo.ehviewer.core.platform.Clock
 import com.hippo.ehviewer.core.platform.CookieStore
@@ -39,10 +43,8 @@ class DesktopPlatform(
         settingsStore.getString(KEY_DOWNLOAD_DIR, null)?.let { Paths.get(it) } ?: downloadDirectory
 
     @Volatile
-    private var storageImpl: Storage = NioStorage(initialDownloadDirectory)
-
-    @Volatile
-    private var downloadDirectoryPath: Path = initialDownloadDirectory
+    private var storageImpl = NioStorage(initialDownloadDirectory)
+    internal val downloads = DesktopDownloads(this)
     private val imageSupport = SkiaImageSupport()
     private val schedulerImpl = ExecutorScheduler()
     private val notifierImpl = LogNotifier()
@@ -74,12 +76,24 @@ class DesktopPlatform(
 
     override fun telemetry(): Telemetry = telemetryImpl
 
-    fun currentDownloadDirectory(): Path = downloadDirectoryPath
+    fun currentDownloadDirectory(): Path = storageImpl.downloadDirectory
 
+    @Synchronized
     fun updateDownloadDirectory(directory: Path) {
-        settingsStore.putString(KEY_DOWNLOAD_DIR, directory.toAbsolutePath().toString())
-        downloadDirectoryPath = directory
-        storageImpl = NioStorage(directory)
+        val root = directory.toAbsolutePath().normalize()
+        check(isStrictWritableDirectory(root)) { "下载目录无法写入或删除文件：$root" }
+        val next = NioStorage(root)
+        downloads.switchStorage(next) {
+            ArchiveTaskStore(configDirectory).withoutTask {
+                check(repositories.pendingInstall() == null) { "请先完成画廊替换或恢复" }
+                check(repositories.downloads().getAll().none {
+                    it.state == DownloadInfo.STATE_PAUSED || it.state == DownloadInfo.STATE_WAIT ||
+                        it.state == DownloadInfo.STATE_DOWNLOAD
+                }) { "有暂停、排队或进行中的下载，请先完成或移除任务再切换目录" }
+                settingsStore.putString(KEY_DOWNLOAD_DIR, root.toString())
+                storageImpl = next
+            }
+        }
     }
 
     fun cookieCount(domain: String): Int = cookieStore.getForDomain(domain).size
@@ -91,6 +105,7 @@ class DesktopPlatform(
     }
 
     override fun close() {
+        downloads.close()
         schedulerImpl.shutdown()
         cookieStore.close()
         repositories.close()

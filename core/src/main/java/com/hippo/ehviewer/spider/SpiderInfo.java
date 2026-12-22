@@ -283,7 +283,11 @@ public class SpiderInfo {
         if (!AppContext.isInitialized()) {
             return null;
         }
-        Storage storage = AppContext.get().platform().storage();
+        return getSpiderInfo(info, AppContext.get().platform().storage());
+    }
+
+    static SpiderInfo getSpiderInfo(GalleryInfo info, Storage storage) {
+        if (storage == null) return null;
         StorageRef dir = SpiderDen.getGalleryDownloadDir(storage, info);
         if (dir != null && dir.isDirectory()) {
             SpiderInfo spiderInfo = SpiderInfo.readHeader(dir.child(SPIDER_INFO_FILENAME));

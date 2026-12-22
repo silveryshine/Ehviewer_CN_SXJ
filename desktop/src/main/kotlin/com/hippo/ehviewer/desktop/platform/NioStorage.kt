@@ -51,7 +51,7 @@ class NioStorageRef(val path: Path) : StorageRef {
     }
 }
 
-class NioStorage(private val downloadDirectory: Path) : Storage {
+class NioStorage(val downloadDirectory: Path) : Storage {
 
     override fun resolve(path: String): StorageRef = NioStorageRef(Paths.get(path))
 
