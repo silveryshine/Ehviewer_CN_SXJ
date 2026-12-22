@@ -13,6 +13,13 @@ import java.sql.DriverManager
  */
 class SqliteCookieStore(file: Path) : CookieStore, Closeable {
 
+    internal companion object {
+        val domains = listOf("e-hentai.org", "exhentai.org", "forums.e-hentai.org")
+        val loginNames = listOf("ipb_member_id", "ipb_pass_hash", "igneous")
+        fun complete(values: Map<String, String>) =
+            !values["ipb_member_id"].isNullOrBlank() && !values["ipb_pass_hash"].isNullOrBlank()
+    }
+
     private val connection: Connection
 
     init {
@@ -27,6 +34,10 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
                     "value TEXT, " +
                     "PRIMARY KEY (domain, name))"
             )
+            val hasVerified = statement.executeQuery("PRAGMA table_info(cookies)").use { columns ->
+                generateSequence { if (columns.next()) columns.getString("name") else null }.any { it == "verified" }
+            }
+            if (!hasVerified) statement.executeUpdate("ALTER TABLE cookies ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -53,7 +64,8 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
         }
         connection.prepareStatement(
             "INSERT INTO cookies(domain, name, value) VALUES(?, ?, ?) " +
-                "ON CONFLICT(domain, name) DO UPDATE SET value = excluded.value"
+                "ON CONFLICT(domain, name) DO UPDATE SET value = excluded.value, verified = 0 " +
+                "WHERE cookies.value IS NOT excluded.value"
         ).use { ps ->
             ps.setString(1, domain)
             ps.setString(2, name)
@@ -83,6 +95,47 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
     override fun clear() {
         connection.createStatement().use { it.executeUpdate("DELETE FROM cookies") }
     }
+
+    @Synchronized
+    internal fun verifiedLogin(): Boolean = connection.createStatement().use { statement ->
+        statement.executeQuery(
+            "SELECT COUNT(*) FROM cookies WHERE domain = 'e-hentai.org' AND verified = 1 " +
+                "AND name IN ('ipb_member_id', 'ipb_pass_hash') AND length(value) > 0"
+        ).use { it.next() && it.getInt(1) == 2 }
+    }
+
+    @Synchronized
+    internal fun saveLogin(values: Map<String, String>) {
+        require(complete(values))
+        connection.autoCommit = false
+        try {
+            for (domain in domains) {
+                for (name in loginNames) put(domain, name, values[name])
+            }
+            connection.createStatement().use {
+                it.executeUpdate("UPDATE cookies SET verified = 1 WHERE domain = 'e-hentai.org' AND name IN ('ipb_member_id', 'ipb_pass_hash')")
+            }
+            connection.commit()
+        } catch (failure: Throwable) {
+            runCatching { connection.rollback() }.onFailure(failure::addSuppressed)
+            throw failure
+        } finally {
+            connection.autoCommit = true
+        }
+    }
+
+    @Synchronized
+    internal fun rejectLogin(values: Map<String, String>) {
+        // An invalid replacement must not sign out a different, still valid account.
+        if (savedLogin() == values) {
+            connection.createStatement().use {
+                it.executeUpdate("UPDATE cookies SET verified = 0 WHERE verified = 1")
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun savedLogin() = getForDomain(domains.first()).filterKeys { it in loginNames }
 
     /** Online copy for moving the application data directory. */
     @Synchronized

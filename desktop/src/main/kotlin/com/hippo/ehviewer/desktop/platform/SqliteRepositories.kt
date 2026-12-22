@@ -367,6 +367,12 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun delete(gid: Long) = execute("DELETE FROM gallery_tags WHERE gid = ?", gid)
     }
 
+    internal fun updateLibraryLabel(gid: Long, label: String?) =
+        execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE gid = ?", label, gid)
+
+    internal fun replaceLibraryLabel(old: String, label: String?) =
+        execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE json_extract(data, '$.label') = ?", label, old)
+
     private inner class LibraryRepo : LibraryRepository {
         override fun getAll(): List<LibraryItem> =
             queryAll("SELECT data FROM library", LibraryItem::class.java)
@@ -388,10 +394,12 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun clear() = execute("DELETE FROM library")
 
         override fun updateProgress(gid: Long, page: Int, time: Long) {
-            val item = get(gid) ?: return
-            item.lastPage = page
-            item.lastReadTime = time
-            upsert(item)
+            // One conditional UPDATE preserves concurrent edits and cannot recreate a deleted row.
+            execute(
+                "UPDATE library SET data = json_set(data, '$.lastPage', ?, '$.lastReadTime', ?) " +
+                    "WHERE gid = ? AND COALESCE(json_extract(data, '$.lastReadTime'), 0) <= ?",
+                page, time, gid, time
+            )
         }
     }
 }

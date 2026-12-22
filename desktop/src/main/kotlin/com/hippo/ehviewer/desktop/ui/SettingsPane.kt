@@ -31,9 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhFilter
-import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.core.CoreSettings
 import com.hippo.ehviewer.dao.BlackList
 import com.hippo.ehviewer.dao.Filter
@@ -45,6 +43,7 @@ import com.hippo.ehviewer.desktop.switchDesktopDataDirectory
 import com.hippo.ehviewer.desktop.readTargetDownloadDirectory
 import com.hippo.ehviewer.desktop.importer.AndroidDbExporter
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
+import com.hippo.ehviewer.desktop.platform.SqliteCookieStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,6 +72,15 @@ fun SettingsPane(viewModel: MainViewModel) {
     var downloadDir by remember { mutableStateOf(platform.currentDownloadDirectory()) }
     var directoryMessage by remember { mutableStateOf<String?>(null) }
     var loggedIn by remember { mutableStateOf(CoreSettings.isLogin()) }
+    var loginMessage by remember { mutableStateOf<String?>(null) }
+    var hasSavedLogin by remember { mutableStateOf(SqliteCookieStore.complete(platform.cookies().savedLogin())) }
+    val login = remember {
+        DesktopLogin(scope, platform.cookies(), platform.http().client()) { active, status ->
+            loggedIn = active
+            loginMessage = status
+            hasSavedLogin = SqliteCookieStore.complete(platform.cookies().savedLogin())
+        }
+    }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var cookieInput by remember { mutableStateOf("") }
@@ -370,7 +378,11 @@ fun SettingsPane(viewModel: MainViewModel) {
         }
 
         SettingsSection("账号") {
-            Text(if (loggedIn) "登录状态：已登录（Cookie 已保存）" else "登录状态：未登录")
+            Text(if (loggedIn) "登录状态：已登录（Cookie 已验证）" else "登录状态：未登录")
+            loginMessage?.let { Text(it) }
+            if (!loggedIn && hasSavedLogin) {
+                Button(onClick = { login.verify(platform.cookies().savedLogin()) }) { Text("验证已保存的 Cookie") }
+            }
             Text("表单登录", style = MaterialTheme.typography.titleSmall)
             OutlinedTextField(
                 value = username,
@@ -392,28 +404,7 @@ fun SettingsPane(viewModel: MainViewModel) {
                     message = "请输入用户名和密码"
                     return@Button
                 }
-                scope.launch {
-                    message = "正在登录…"
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            EhEngine.signIn(null, platform.http().client(), username, password)
-                        }
-                    }
-                    message = result.fold(
-                        onSuccess = { user ->
-                            val copied = copyAccountCookies()
-                            if (copied) {
-                                CoreSettings.setLogin(true)
-                                loggedIn = true
-                                password = ""
-                                "登录成功：$user"
-                            } else {
-                                "登录成功但未取得登录 Cookie：$user"
-                            }
-                        },
-                        onFailure = { "登录失败：${it.message}" },
-                    )
-                }
+                login.signIn(username, password) { password = "" }
             }) { Text("登录") }
 
             Text("Cookie 登录", style = MaterialTheme.typography.titleSmall)
@@ -443,44 +434,13 @@ fun SettingsPane(viewModel: MainViewModel) {
                     }
                 }) { Text("读取剪贴板") }
                 Button(onClick = {
-                    val values = parseCookieInput(cookieInput)
-                    if (values["ipb_member_id"].isNullOrEmpty() || values["ipb_pass_hash"].isNullOrEmpty()) {
-                        message = "Cookie 缺少 ipb_member_id 或 ipb_pass_hash"
-                        return@Button
-                    }
-                    for (domain in EH_COOKIE_DOMAINS) {
-                        for ((name, value) in values) {
-                            platform.cookies().put(domain, name, value)
-                        }
-                    }
-                    CoreSettings.setLogin(true)
-                    loggedIn = true
-                    message = "Cookie 已保存，正在校验…"
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                EhEngine.getFavorites(
-                                    null,
-                                    platform.http().client(),
-                                    EhUrl.getFavoritesUrl(),
-                                    false,
-                                )
-                            }
-                        }
-                        message = result.fold(
-                            onSuccess = { "登录成功，当前收藏 ${it.galleryInfoList.size} 条" },
-                            onFailure = { "Cookie 已保存，校验失败：${it.message}" },
-                        )
-                    }
+                    login.verify(parseCookieInput(cookieInput))
                 }) { Text("保存 Cookie") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = {
-                    platform.cookies().clear()
-                    CoreSettings.setLogin(false)
-                    loggedIn = false
+                    login.clear()
                     cookieInput = ""
-                    message = "Cookie 已清除"
                 }) { Text("清除 Cookie") }
                 Button(onClick = {
                     runCatching { Desktop.getDesktop().open(platform.configDirectory.toFile()) }
@@ -734,26 +694,9 @@ private fun formatSize(bytes: Long): String {
     return String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
 }
 
-private val EH_COOKIE_DOMAINS = listOf("e-hentai.org", "exhentai.org", "forums.e-hentai.org")
-
-private fun copyAccountCookies(): Boolean {
-    val platform = DesktopBootstrap.get()
-    var copied = false
-    for (name in listOf("ipb_member_id", "ipb_pass_hash", "igneous")) {
-        val value = platform.cookies().get("forums.e-hentai.org", name) ?: continue
-        for (domain in EH_COOKIE_DOMAINS) {
-            platform.cookies().put(domain, name, value)
-        }
-        if (name != "igneous") {
-            copied = true
-        }
-    }
-    return copied
-}
-
 internal fun parseCookieInput(raw: String): Map<String, String> {
     val result = LinkedHashMap<String, String>()
-    val known = setOf("ipb_member_id", "ipb_pass_hash", "igneous")
+    val known = SqliteCookieStore.loginNames
     for (part in raw.replace("\r", "\n").split(';', '\n')) {
         var text = part.trim()
         if (text.startsWith("Cookie:", ignoreCase = true)) {

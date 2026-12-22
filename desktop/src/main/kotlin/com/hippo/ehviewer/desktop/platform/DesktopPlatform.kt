@@ -6,7 +6,6 @@ import com.hippo.ehviewer.desktop.archive.ArchiveTaskStore
 import com.hippo.ehviewer.desktop.isStrictWritableDirectory
 import com.hippo.ehviewer.core.http.OkHttpCookieJar
 import com.hippo.ehviewer.core.platform.Clock
-import com.hippo.ehviewer.core.platform.CookieStore
 import com.hippo.ehviewer.core.platform.HttpEngine
 import com.hippo.ehviewer.core.platform.ImageDecoder
 import com.hippo.ehviewer.core.platform.ImageProbe
@@ -56,7 +55,7 @@ class DesktopPlatform(
 
     override fun http(): HttpEngine = httpEngine
 
-    override fun cookies(): CookieStore = cookieStore
+    override fun cookies(): SqliteCookieStore = cookieStore
 
     override fun settings(): KeyValueStore = settingsStore
 

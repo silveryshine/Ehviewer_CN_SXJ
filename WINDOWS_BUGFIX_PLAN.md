@@ -26,11 +26,12 @@
 | 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
 | 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分随第 6 批合并计数） |
 | 图片下载与 Spider 元数据已修复，保留回归 | 4 | M06、H02、M05、M03 |
-| 待修复或防御性加固 | 7 | B08、B09、M01、M10、L05、L06、F01 |
+| 本地库与界面状态已修复，保留回归 | 3 | L05、B08、B09 |
+| 待修复或防御性加固 | 4 | M01、M10、L06、F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前六批已完成，下一步处理第 7 批本地库与界面状态（L05、B08、B09）。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前七批已完成，下一步处理第 8 批缩略图性能优化（M01）。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -319,7 +320,7 @@ if (queen != null) {
 
 **建议修复**　在同一锁内完成读取、更新、写入，处理迟到的旧进度。
 
-- [ ] **验收 L05**　并发删除后记录不复活，其他字段不回退。
+- [x] **验收 L05**　并发删除后记录不复活，其他字段不回退。旧时间的进度不能覆盖新进度，用户主动往前翻页仍可保存。
 
 回归入口为 `SqliteRepositoriesTest`、`AndroidDbImporterTest`、`AndroidDbExporterTest`。使用临时库，保留旧记录缺 ID、重复导入及 Android 单书签主键样本。
 
@@ -559,7 +560,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`MainViewModel.loadList/openDetail` 分别管理请求序号和取消，分页绑定当前查询。
 
-- [ ] **验收 B08**　令 A 晚于 B 成功或失败，验证 B 的内容、加载状态、错误及下一页链接都不被 A 覆盖。
+- [x] **验收 B08**　令 A 晚于 B 成功或失败，验证 B 的内容、加载状态、错误及下一页链接都不被 A 覆盖。
 
 ### B09 · P1　手动保存无效 Cookie 后，设置页仍显示已登录，重启后也可能保留错误状态
 
@@ -571,7 +572,16 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`SettingsPane.kt` 区分已保存、待验证、已登录和认证失效。
 
-- [ ] **验收 B09**　确认成功后再持久化登录状态。验证无效凭证、超时、成功、退出后旧回调迟到及重启，网络失败不清除有效凭证。
+- [x] **验收 B09**　确认成功后再持久化登录状态。验证无效凭证、超时、成功、退出后旧回调迟到及重启，网络失败不清除有效凭证。
+
+### 第 7 批修复结果
+
+- **L05 本地库进度**　`MainViewModel.saveReaderProgress()` 在派发后台任务前记录翻页时间，同一毫秒内连续翻页也有先后顺序。`SqliteRepositories` 用单条带时间条件的 `UPDATE` 只修改 JSON 中的页码和阅读时间。标签设置、重命名和移除也只更新标签字段，已删除的 gid 不会被写回。用真实 SQLite 并发执行进度更新、改标签和删除，并验证乱序写入。
+- **B08 列表与详情**　[LatestRequest.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/LatestRequest.kt) 取消旧任务，在 Swing 线程按请求序号发布结果。搜索、云端收藏、本地收藏和历史共用列表序号。切换查询立即清空旧分页链接，加载中忽略重复追加。详情的网络和本地查询分别取消，返回时失效，同 gid 重开也有新序号。评论、评分和收藏回调写详情前也检查所属请求。
+- **B09 登录验证**　[DesktopLogin.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/DesktopLogin.kt) 使用隔离的 Cookie 存储验证手动输入，表单登录也隔离响应。只有当前请求成功且两项必要凭证齐全，才在同一 SQLite 事务中更新三个域名和验证标记。超时保留原账号，站点明确拒绝当前凭证时撤销登录标记，验证其他账号失败不影响原账号。清除 Cookie 会使未完成的验证失效。
+- **旧版升级**　`SqliteCookieStore` 为旧表增加默认值为 0 的 `verified` 列。`DesktopBootstrap` 仅在两项必要凭证都已验证时恢复登录。旧 Cookie 保留，首次升级后可在设置的账号区域点击“验证已保存的 Cookie”，无需重新粘贴。
+
+新增 10 项自动化测试，全量重跑 Core 90 项、Desktop 167 项全部通过，无跳过。使用真实 SQLite、Swing 调度、阻塞点及假凭证。重启通过关闭并重开数据库验证，未连接真实站点或手动操作客户端。
 
 ### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
 
@@ -590,8 +600,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 ### 异步请求复现矩阵
 
 - **M03** 假请求让网页候选失败且无网页换源键，返回 showKey，API 图片也失败但带 skipHathKey。第二次网页请求必须含正确的 `nl` 并可成功。原网页分支已有 continue，API 分支在追加参数后直接 break。另测重复键、全部失败时的原始异常和 509 专用错误。
-- **B08** 列表 A 发出追加页请求后切换到 B，先返回 B 再释放 A。检查列表条目、nextHref、loading、error。详情同样测试 A→B 及同 gid 连续刷新，让老请求最后失败。当前 `currentDetailGid` 只保护部分本地状态，网络成功和失败分支也要校验。
-- **B09** 从 `SettingsPane.kt` 的手动 Cookie 保存分支开始，当前在 `EhEngine.getFavorites` 前已写入登录标记。分别模拟明确认证失败、超时、成功后退出、验证中退出再收到成功，核对界面和重启后的 `CoreSettings.isLogin()`。保留其他登录入口，测试使用假凭证。
+- **B08** 列表 A 发出追加页请求后切换到 B，先返回 B 再释放 A。检查列表条目、nextHref、loading、error。详情同样测试 A→B、同 gid 连续刷新以及返回后才收到旧结果。
+- **B09** 用假凭证模拟明确认证失败、超时、成功、验证中退出再收到成功和 Set-Cookie。核对状态回调、`CoreSettings.isLogin()` 和重开数据库后的验证标记。另测旧表升级及最后一个域名写入失败时的事务回滚。
 - **M01** 两个组件请求相同 URL，让第一个在网络返回前离开，第二个仍应获得结果或可重试的失败态。大量不同 URL 用固定尺寸位图验证缓存预算，另测 `clear()`、写盘失败及同组件切换 URL。仅重新抛出取消异常而未完成共享 deferred 会让等待者挂起。
 
 ## 第 9 批　资源管理与异常处理
@@ -662,6 +672,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 ```powershell
 # H01、L04、M09、H05、M08、L05
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
+# B08、B09
+.\gradlew.bat :desktop:test --tests "*LatestRequestTest" --tests "*DesktopLoginTest" --tests "*SqliteCookieStoreTest" --configure-on-demand
 # H04、B07、M07、M12、L01、L03
 .\gradlew.bat :desktop:test --tests "*ArchiveRecoveryTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveTask*Test" --configure-on-demand
 # B06、B10
@@ -710,3 +722,6 @@ fun filterIdSurvivesReloadAndUpdate() {
 | H02 | 本轮工作区 | 续传和部分预览覆盖未加载的 Token | `partialPreviewKeepsOtherTokensAcrossRestart`、`concurrentPreviewsOnlyReplaceTheirOwnTokens` 通过 | 覆盖重开免查 MPV、交错更新和阅读进度 |
 | M05 | 本轮工作区 | 控制字符、尾点或过长标题导致建目录失败 | `SpiderDenTest`、`longTitleFitsStagingAndExistingMappingStillWins` 通过 | 保留合法旧映射，验证真实暂存文件创建 |
 | M03 | 本轮工作区 | API 换源键未生效且真实异常被掩盖 | `SpiderQueenConcurrencyTest` 通过 | 网页及 API 换源、重复键、轮次上限、异常、取消和 509 |
+| L05 | 本轮工作区 | 进度整行写回覆盖标签或复活删除记录 | `SqliteRepositoriesTest` 通过 | 真 SQLite 并发删除、标签变更、旧进度迟到 |
+| B08 | 本轮工作区 | 旧搜索分页或详情覆盖新页面 | `LatestRequestTest` 通过 | Swing 调度下模拟乱序成功、失败、同 gid 刷新及返回 |
+| B09 | 本轮工作区 | 未验证 Cookie 在保存和重启后被当作已登录 | `DesktopLoginTest` 通过 | 假凭证、数据库重开、退出后迟到响应、写盘失败回滚 |

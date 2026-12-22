@@ -293,6 +293,9 @@ class MainViewModel {
 
     private val client = EhClient()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val listRequest = LatestRequest(scope)
+    private val detailRequest = LatestRequest(scope)
+    private val detailLocalRequest = LatestRequest(scope)
     private val logger = LoggerFactory.getLogger("EhViewer.UI")
 
     var route by mutableStateOf<Route>(Route.List)
@@ -412,6 +415,7 @@ class MainViewModel {
     val readerPageErrors = mutableStateMapOf<Int, String>()
     val readerPageDimensions = mutableStateMapOf<Int, IntSize>()
     private var progressSaveJob: Job? = null
+    private var lastProgressTime = 0L
 
     private fun resetReader() {
         readerState?.session?.close()
@@ -487,7 +491,7 @@ class MainViewModel {
                         delay(500)
                         val first = listState.items.firstOrNull()
                         if (first != null) {
-                            openDetail(first)
+                            withContext(Dispatchers.Swing) { openDetail(first) }
                             return@launch
                         }
                     }
@@ -634,6 +638,7 @@ class MainViewModel {
     }
 
     fun loadMore() {
+        if (listState.loading) return
         val href = listState.nextHref ?: return
         if (route == Route.Favorites) {
             if (listState.title.contains("本地")) return
@@ -648,6 +653,8 @@ class MainViewModel {
         favoritesState = FavoritesUiState(selected = -1, isLocal = false)
         logger.info("favorites requested")
         if (!CoreSettings.isLogin()) {
+            clearDetail()
+            listRequest.cancel()
             listState = ListUiState(title = "收藏（云端）", error = "未登录：请先写入 Cookie")
             return
         }
@@ -665,17 +672,13 @@ class MainViewModel {
     fun loadLocalFavorites() {
         route = Route.Favorites
         favoritesState = FavoritesUiState(isLocal = true)
-        scope.launch {
-            val items = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.localFavorites().getAll().map { it as GalleryInfo }
-            }
-            withContext(Dispatchers.Swing) {
-                listState = ListUiState(title = "收藏（本地）", items = items)
-            }
+        loadLocalList("收藏（本地）") {
+            DesktopBootstrap.get().repositories.localFavorites().getAll()
         }
     }
 
     fun loadWatched() {
+        clearDetail()
         route = Route.Watched
         if (!CoreSettings.isLogin()) {
             watchedState = WatchedUiState(error = "未登录：请先在设置中登录")
@@ -818,51 +821,52 @@ class MainViewModel {
     }
 
     fun openDetail(info: GalleryInfo) {
-        detailBackRoute = route
+        if (route !is Route.Detail) detailBackRoute = route
         route = Route.Detail(info)
         detailState = DetailUiState(loading = true)
         currentDetailGid = info.gid
         detailDownload = null
         detailLocalFavorite = false
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                val repos = DesktopBootstrap.get().repositories
-                repos.downloads().get(info.gid) to repos.localFavorites().contains(info.gid)
-            }
-            withContext(Dispatchers.Swing) {
-                if (currentDetailGid == info.gid) {
-                    detailDownload = result.first
-                    detailLocalFavorite = result.second
-                }
-            }
+        commentEditor = null
+        detailLocalRequest.start({
+            val repos = DesktopBootstrap.get().repositories
+            repos.downloads().get(info.gid) to repos.localFavorites().contains(info.gid)
+        }) { result ->
+            result.onSuccess { (download, favorite) ->
+                detailDownload = download
+                detailLocalFavorite = favorite
+            }.onFailure { logger.warn("local detail failed: gid={}", info.gid, it) }
         }
-        scope.launch {
-            runCatching {
-                request<GalleryDetail>(
-                    EhClient.METHOD_GET_GALLERY_DETAIL,
-                    EhUrl.getGalleryDetailUrl(info.gid, info.token),
-                )
-            }.onSuccess { detail ->
-                logger.info("gallery detail loaded: gid={}, title={}, pages={}", detail.gid, detail.title, detail.pages)
+        detailRequest.start({
+            request<GalleryDetail>(
+                EhClient.METHOD_GET_GALLERY_DETAIL,
+                EhUrl.getGalleryDetailUrl(info.gid, info.token),
+            )
+        }) { result ->
+            result.onSuccess { detail ->
                 recordHistory(detail)
                 recordGalleryTags(detail)
-                withContext(Dispatchers.Swing) {
-                    detailState = DetailUiState(loading = false, detail = detail)
-                }
+                detailState = DetailUiState(detail = detail)
             }.onFailure { error ->
                 logger.error("gallery detail failed: gid={}, error={}", info.gid, error.toString())
-                withContext(Dispatchers.Swing) {
-                    detailState = DetailUiState(loading = false, error = error.message ?: error.javaClass.simpleName)
-                }
+                detailState = DetailUiState(error = error.message ?: error.javaClass.simpleName)
             }
         }
     }
 
-    fun backToList() {
+    private fun clearDetail() {
+        if (currentDetailGid == null) return
+        detailRequest.cancel()
+        detailLocalRequest.cancel()
         detailState = null
         currentDetailGid = null
         detailDownload = null
         detailLocalFavorite = false
+        commentEditor = null
+    }
+
+    fun backToList() {
+        clearDetail()
         route = detailBackRoute
     }
 
@@ -900,6 +904,7 @@ class MainViewModel {
             }
             withContext(Dispatchers.Swing) {
                 val state = favoriteDialog ?: return@withContext
+                if (state.detail !== detail) return@withContext
                 val cats = result.getOrNull()?.catArray
                     ?.mapIndexed { index, name -> name.takeIf { it.isNotBlank() } ?: fallback[index] }
                     ?: fallback
@@ -928,6 +933,7 @@ class MainViewModel {
     fun saveFavorite() {
         val dialog = favoriteDialog ?: return
         val info = dialog.detail
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -951,18 +957,18 @@ class MainViewModel {
             withContext(Dispatchers.Swing) {
                 result.fold(
                     onSuccess = { fresh ->
-                        if (fresh != null && detailState?.detail?.gid == info.gid) {
+                        if (ticket == detailRequest.generation && fresh != null && detailState?.detail?.gid == info.gid) {
                             detailState = detailState?.copy(
                                 detail = fresh,
                                 revision = (detailState?.revision ?: 0) + 1,
                                 actionMessage = "收藏已保存",
                             )
                         }
-                        favoriteDialog = null
+                        if (favoriteDialog?.detail === info) favoriteDialog = null
                         refreshFavoritesAfterChange()
                     },
                     onFailure = { error ->
-                        if (detailState?.detail?.gid == info.gid) {
+                        if (ticket == detailRequest.generation && detailState?.detail?.gid == info.gid) {
                             detailState = detailState?.copy(
                                 actionMessage = "收藏失败：${error.message ?: error.javaClass.simpleName}",
                             )
@@ -976,6 +982,7 @@ class MainViewModel {
     fun removeFavorite() {
         val dialog = favoriteDialog ?: return
         val info = dialog.detail
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -999,18 +1006,18 @@ class MainViewModel {
             withContext(Dispatchers.Swing) {
                 result.fold(
                     onSuccess = { fresh ->
-                        if (fresh != null && detailState?.detail?.gid == info.gid) {
+                        if (ticket == detailRequest.generation && fresh != null && detailState?.detail?.gid == info.gid) {
                             detailState = detailState?.copy(
                                 detail = fresh,
                                 revision = (detailState?.revision ?: 0) + 1,
                                 actionMessage = "已取消收藏",
                             )
                         }
-                        favoriteDialog = null
+                        if (favoriteDialog?.detail === info) favoriteDialog = null
                         refreshFavoritesAfterChange()
                     },
                     onFailure = { error ->
-                        if (detailState?.detail?.gid == info.gid) {
+                        if (ticket == detailRequest.generation && detailState?.detail?.gid == info.gid) {
                             detailState = detailState?.copy(
                                 actionMessage = "取消收藏失败：${error.message ?: error.javaClass.simpleName}",
                             )
@@ -1038,6 +1045,7 @@ class MainViewModel {
             return
         }
         detailState = detailState?.copy(actionMessage = "正在发表评论…")
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1051,6 +1059,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { comments ->
                         detail.comments = comments
@@ -1080,6 +1089,7 @@ class MainViewModel {
             return
         }
         detailState = detailState?.copy(actionMessage = "正在读取评论…")
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1095,6 +1105,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { edit ->
                         commentEditor = CommentEditorState(detail, edit.id, edit.comment)
@@ -1125,6 +1136,7 @@ class MainViewModel {
             detailState = detailState?.copy(actionMessage = "评论不能为空")
             return
         }
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1138,6 +1150,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { comments ->
                         editor.detail.comments = comments
@@ -1167,6 +1180,7 @@ class MainViewModel {
             detailState = detailState?.copy(actionMessage = "缺少 API 密钥，无法投票")
             return
         }
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1183,6 +1197,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { voted ->
                         comment.score = voted.score
@@ -1222,6 +1237,7 @@ class MainViewModel {
 
     fun loadMoreComments(detail: GalleryDetail) {
         detailState = detailState?.copy(actionMessage = "正在加载全部评论…")
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1233,6 +1249,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { fresh ->
                         if (fresh.comments != null) {
@@ -1256,6 +1273,7 @@ class MainViewModel {
 
     fun toggleLocalFavorite(detail: GalleryDetail) {
         val adding = !detailLocalFavorite
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1280,6 +1298,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = {
                         detailLocalFavorite = adding
@@ -1307,6 +1326,7 @@ class MainViewModel {
             return
         }
         detailState = detailState?.copy(actionMessage = "提交评分 $stars 星…")
+        val ticket = detailRequest.generation
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1322,6 +1342,7 @@ class MainViewModel {
                 }
             }
             withContext(Dispatchers.Swing) {
+                if (ticket != detailRequest.generation) return@withContext
                 result.fold(
                     onSuccess = { rated ->
                         detail.rating = rated.rating
@@ -1856,16 +1877,21 @@ class MainViewModel {
             readerState = state.copy(index = index)
         }
         val gid = state.info.gid
+        // Timestamp the navigation event before IO dispatch, including multiple turns in one millisecond.
+        val readTime = maxOf(System.currentTimeMillis(), lastProgressTime + 1)
+        lastProgressTime = readTime
         scope.launch {
             val updated = withContext(Dispatchers.IO) {
                 val library = DesktopBootstrap.get().repositories.library()
-                library.updateProgress(gid, index, System.currentTimeMillis())
+                library.updateProgress(gid, index, readTime)
                 library.get(gid)
             }
             if (updated != null) {
                 withContext(Dispatchers.Swing) {
                     val current = libraryState.items.firstOrNull { it.gid == gid }
                     if (current != null && updated.lastReadTime >= current.lastReadTime) {
+                        // The UI may have received a newer label while this snapshot was in transit.
+                        updated.label = current.label
                         libraryState = libraryState.copy(
                             items = libraryState.items.map { item ->
                                 if (item.gid == gid) updated else item
@@ -2132,23 +2158,20 @@ class MainViewModel {
 
     fun loadHistory() {
         route = Route.History
-        scope.launch {
-            val items = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.history().getAll().map { it as GalleryInfo }
-            }
-            logger.info("history loaded: {} items", items.size)
-            withContext(Dispatchers.Swing) {
-                listState = ListUiState(title = "历史", items = items)
-            }
+        loadLocalList("历史") {
+            DesktopBootstrap.get().repositories.history().getAll()
         }
     }
 
     fun clearHistory() {
+        val ticket = listRequest.generation
         scope.launch {
             withContext(Dispatchers.IO) {
                 DesktopBootstrap.get().repositories.history().clear()
             }
-            loadHistory()
+            withContext(Dispatchers.Swing) {
+                if (route == Route.History && ticket == listRequest.generation) loadHistory()
+            }
         }
     }
 
@@ -2166,6 +2189,7 @@ class MainViewModel {
     }
 
     fun loadLibrary() {
+        clearDetail()
         route = Route.Library
         refreshLibrary()
     }
@@ -2622,7 +2646,10 @@ class MainViewModel {
                     if (!deleteFiles) append("（文件保留）")
                 },
             )
-            loadLibrary()
+            withContext(Dispatchers.Swing) {
+                if (route == Route.Library || route is Route.LibraryDetail) loadLibrary()
+                else refreshLibrary()
+            }
         }
     }
 
@@ -2772,6 +2799,7 @@ class MainViewModel {
     }
 
     fun loadDownloads() {
+        clearDetail()
         route = Route.Downloads
         downloadsState = downloadsState.copy(loading = true, error = null)
         reloadDownloads(logLoaded = true)
@@ -2945,11 +2973,7 @@ class MainViewModel {
             withContext(Dispatchers.IO) {
                 ensureDownloadLabel(clean)
                 engine().setLabel(gid, clean)
-                val item = DesktopBootstrap.get().repositories.library().get(gid)
-                if (item != null) {
-                    item.label = clean
-                    DesktopBootstrap.get().repositories.library().upsert(item)
-                }
+                DesktopBootstrap.get().repositories.updateLibraryLabel(gid, clean)
             }
             downloadLabelMessage = "标签已更新：${clean ?: "默认"}"
             refreshAfterLabelChange()
@@ -2965,8 +2989,7 @@ class MainViewModel {
                 val platform = DesktopBootstrap.get()
                 val engine = engine()
                 for (item in items) {
-                    item.label = clean
-                    platform.repositories.library().upsert(item)
+                    platform.repositories.updateLibraryLabel(item.gid, clean)
                     engine.setLabel(item.gid, clean)
                 }
             }
@@ -3025,12 +3048,7 @@ class MainViewModel {
                             engine().setLabel(info.gid, clean)
                         }
                     }
-                    for (item in repos.library().getAll()) {
-                        if (item.label == oldLabel) {
-                            item.label = clean
-                            repos.library().upsert(item)
-                        }
-                    }
+                    repos.replaceLibraryLabel(oldLabel, clean)
                     repos.downloads().upsertLabel(DownloadLabel(clean, System.currentTimeMillis()))
                     repos.downloads().deleteLabel(oldLabel)
                 }
@@ -3054,12 +3072,7 @@ class MainViewModel {
                         engine().setLabel(info.gid, null)
                     }
                 }
-                for (item in repos.library().getAll()) {
-                    if (item.label == label) {
-                        item.label = null
-                        repos.library().upsert(item)
-                    }
-                }
+                repos.replaceLibraryLabel(label, null)
                 repos.downloads().deleteLabel(label)
             }
             downloadLabelMessage = "已删除标签：$label（条目回到默认）"
@@ -3259,96 +3272,70 @@ class MainViewModel {
 
     fun showPlaceholder(route: Route) {
         this.route = route
-        detailState = null
+        clearDetail()
         logger.info("route -> {}", route)
     }
 
-    private fun loadFavoritesUrl(url: String, append: Boolean) {
-        scope.launch {
-            withContext(Dispatchers.Swing) {
-                listState = listState.copy(
-                    title = "收藏（云端）",
-                    loading = true,
-                    error = null,
-                    items = if (append) listState.items else emptyList(),
-                )
-            }
-            runCatching {
-                request<FavoritesParser.Result>(EhClient.METHOD_GET_FAVORITES, url, false)
-            }.onSuccess { result ->
-                logger.info("favorites loaded: items={}, pages={}, next={}",
-                    result.galleryInfoList?.size ?: 0, result.pages, result.nextHref != null)
-                withContext(Dispatchers.Swing) {
-                    val cats = result.catArray?.toList().orEmpty()
-                    val counts = result.countArray?.toList().orEmpty()
-                    result.galleryInfoList?.forEach { gi ->
-                        if (gi.favoriteSlot in 0..9 && gi.favoriteName == null && cats.size > gi.favoriteSlot) {
-                            gi.favoriteName = cats[gi.favoriteSlot]
-                        }
-                    }
-                    if (!append && cats.isNotEmpty()) {
-                        favoritesState = favoritesState.copy(
-                            categories = cats,
-                            counts = counts,
-                            isLocal = false,
-                        )
-                    }
-                    val merged = if (append) listState.items + result.galleryInfoList else result.galleryInfoList
-                    listState = listState.copy(
-                        loading = false,
-                        items = merged,
-                        nextHref = result.nextHref?.takeIf { it.isNotBlank() },
-                        pages = result.pages,
-                    )
-                }
-            }.onFailure { error ->
-                logger.error("favorites failed: {}", error.toString())
-                withContext(Dispatchers.Swing) {
-                    listState = listState.copy(
-                        loading = false,
-                        error = error.message ?: error.javaClass.simpleName,
-                    )
-                }
+    private fun <T> loadPage(
+        title: String,
+        append: Boolean,
+        fetch: suspend () -> T,
+        publish: (T) -> Unit,
+    ) {
+        if (!append) clearDetail()
+        listState = listState.beginLoad(title, append)
+        listRequest.start(fetch) { result ->
+            result.onSuccess(publish).onFailure { error ->
+                logger.error("gallery list failed: title={}, error={}", title, error.toString())
+                listState = listState.copy(loading = false, error = error.message ?: error.javaClass.simpleName)
             }
         }
     }
 
+    private fun loadLocalList(title: String, fetch: () -> List<GalleryInfo>) {
+        loadPage(title, false, { fetch() }) { items ->
+            listState = ListUiState(title = title, items = items)
+        }
+    }
+
+    private fun loadFavoritesUrl(url: String, append: Boolean) {
+        loadPage("收藏（云端）", append, {
+            request<FavoritesParser.Result>(EhClient.METHOD_GET_FAVORITES, url, false)
+        }) { result ->
+            val cats = result.catArray?.toList().orEmpty()
+            val items = result.galleryInfoList.orEmpty()
+            items.forEach { gi ->
+                if (gi.favoriteSlot in 0..9 && gi.favoriteName == null && cats.size > gi.favoriteSlot) {
+                    gi.favoriteName = cats[gi.favoriteSlot]
+                }
+            }
+            if (!append && cats.isNotEmpty()) {
+                favoritesState = favoritesState.copy(
+                    categories = cats,
+                    counts = result.countArray?.toList().orEmpty(),
+                    isLocal = false,
+                )
+            }
+            listState = listState.copy(
+                loading = false,
+                items = if (append) listState.items + items else items,
+                nextHref = result.nextHref?.takeIf { it.isNotBlank() },
+                pages = result.pages,
+            )
+        }
+    }
+
     private fun loadList(title: String, url: String, append: Boolean) {
-        scope.launch {
-            withContext(Dispatchers.Swing) {
-                listState = listState.copy(
-                    title = title,
-                    loading = true,
-                    error = null,
-                    items = if (append) listState.items else emptyList(),
-                )
-            }
-            runCatching {
-                request<GalleryListParser.Result>(EhClient.METHOD_GET_GALLERY_LIST, url, 0)
-            }.onSuccess { result ->
-                logger.info(
-                    "gallery list loaded: title={}, items={}, pages={}, next={}",
-                    title, result.galleryInfoList.size, result.pages, result.nextHref != null,
-                )
-                withContext(Dispatchers.Swing) {
-                    val merged = if (append) listState.items + result.galleryInfoList else result.galleryInfoList
-                    listState = listState.copy(
-                        loading = false,
-                        items = merged,
-                        nextHref = result.nextHref,
-                        pages = result.pages,
-                        error = result.customErrorString,
-                    )
-                }
-            }.onFailure { error ->
-                logger.error("gallery list failed: title={}, error={}", title, error.toString())
-                withContext(Dispatchers.Swing) {
-                    listState = listState.copy(
-                        loading = false,
-                        error = error.message ?: error.javaClass.simpleName,
-                    )
-                }
-            }
+        loadPage(title, append, {
+            request<GalleryListParser.Result>(EhClient.METHOD_GET_GALLERY_LIST, url, 0)
+        }) { result ->
+            listState = listState.copy(
+                loading = false,
+                items = if (append) listState.items + result.galleryInfoList else result.galleryInfoList,
+                nextHref = result.nextHref?.takeIf { it.isNotBlank() },
+                pages = result.pages,
+                error = result.customErrorString,
+            )
         }
     }
 

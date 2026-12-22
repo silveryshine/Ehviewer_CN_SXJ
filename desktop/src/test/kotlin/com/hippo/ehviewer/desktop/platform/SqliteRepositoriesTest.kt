@@ -8,6 +8,7 @@ import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.GalleryTags
 import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
+import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.dao.QuickSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +20,57 @@ import org.junit.Test
 import java.nio.file.Files
 
 class SqliteRepositoriesTest {
+
+    @Test
+    fun progressOnlyChangesReadingFieldsAndRejectsOlderEvents() {
+        val (repos, file) = open()
+        try {
+            repos.use {
+                val library = it.library()
+                library.upsert(LibraryItem(7).apply { label = "old"; title = "原始标题"; addedTime = 12 })
+                it.updateLibraryLabel(7, "new")
+                library.updateProgress(7, 4, 200)
+                it.replaceLibraryLabel("new", "renamed")
+                library.updateProgress(7, 9, 100)
+                val saved = library.get(7)!!
+                assertEquals("原始标题", saved.title)
+                assertEquals("renamed", saved.label)
+                assertEquals(12L, saved.addedTime)
+                assertEquals(4, saved.lastPage)
+                assertEquals(200L, saved.lastReadTime)
+                library.updateProgress(7, 1, 201)
+                it.replaceLibraryLabel("renamed", null)
+                assertEquals(1, library.get(7)!!.lastPage)
+                assertNull(library.get(7)!!.label)
+            }
+        } finally {
+            Files.deleteIfExists(file)
+        }
+    }
+
+    @Test
+    fun concurrentProgressLabelAndDeleteDoNotResurrectLibraryRows() {
+        val (repos, file) = open()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+        try {
+            val library = repos.library()
+            for (gid in 1L..20L) {
+                library.upsert(LibraryItem(gid))
+                val start = java.util.concurrent.CyclicBarrier(3)
+                val jobs = listOf(
+                    pool.submit { start.await(); library.updateProgress(gid, 5, 100) },
+                    pool.submit { start.await(); repos.updateLibraryLabel(gid, "new") },
+                    pool.submit { start.await(); library.delete(gid) },
+                )
+                jobs.forEach { it.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+                assertNull(library.get(gid))
+            }
+        } finally {
+            pool.shutdownNow()
+            repos.close()
+            Files.deleteIfExists(file)
+        }
+    }
 
     @Test
     fun sqlIdsSurviveReloadAndOverrideStaleJson() {

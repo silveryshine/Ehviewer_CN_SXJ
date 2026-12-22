@@ -92,7 +92,7 @@ object DesktopBootstrap {
         val created = DesktopPlatform(configRoot, downloadRoot)
         CoreSettings.init(created.settings())
         CoreRepositories.init(created.repositories())
-        CoreSettings.setLogin(created.cookies().getForDomain("e-hentai.org").isNotEmpty())
+        CoreSettings.setLogin(created.cookies().verifiedLogin())
         EhEngine.initialize()
         AppContext.init(created, created.executor)
         platform = created
