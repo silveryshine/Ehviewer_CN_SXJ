@@ -243,6 +243,10 @@ fun SettingsPane(viewModel: MainViewModel) {
 
         SettingsSection("缩略图缓存") {
             Text(thumbCacheSize?.let { formatSize(it) } ?: "正在统计…", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "缩略图超过 ${ThumbnailDiskIndex.DEFAULT_LIMIT / (1024 * 1024)} MiB 后，后台会优先清理最久未使用的图片。",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Button(enabled = !clearingThumbnails, onClick = {
                 clearingThumbnails = true
                 scope.launch {

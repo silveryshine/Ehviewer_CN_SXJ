@@ -2,6 +2,7 @@ package com.hippo.ehviewer.desktop.ui
 
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.sun.nio.file.ExtendedOpenOption
 import kotlinx.coroutines.*
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -17,6 +18,8 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.FileTime
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -243,5 +246,87 @@ class ThumbnailCacheTest {
         assertNotNull(other.load("move"))
         assertEquals("keep", Files.readString(keep))
         assertTrue(Files.list(dir).use { files -> files.noneMatch { it.toString().endsWith(".tmp") } })
+    }
+
+    @Test fun diskLimitTrimsToNinetyPercentAndKeepsMemoryAndDiskHitsRecent() = runBlocking {
+        val bytes = png()
+        val size = bytes.size.toLong()
+        val cache = ThumbnailCache(dir, diskLimit = 10 * size, clock = { 10000L }) { bytes }
+        repeat(10) { assertNotNull(cache.load("pic$it")) }
+        assertEquals(10 * size, cache.diskSizeBytes())
+        cache.load("pic0")
+        cache.load("pic10")
+        assertEquals(9 * size, cache.diskSizeBytes())
+        assertTrue(Files.exists(cache.cacheFile("pic0")))
+        assertFalse(Files.exists(cache.cacheFile("pic1")))
+        assertFalse(Files.exists(cache.cacheFile("pic2")))
+        assertTrue(Files.exists(cache.cacheFile("pic10")))
+
+        // Rebuild the index as after restart, then touch the oldest file via a disk hit.
+        val oldest = cache.cacheFile("pic3")
+        Files.setLastModifiedTime(oldest, FileTime.fromMillis(1000))
+        val reopened = ThumbnailCache(dir, diskLimit = 10 * size) { key ->
+            check(key != "pic3")
+            bytes
+        }
+        assertEquals(9 * size, reopened.diskSizeBytes())
+        assertNotNull(reopened.load("pic3"))
+        reopened.load("pic11")
+        reopened.load("pic12")
+        assertEquals(9 * size, reopened.diskSizeBytes())
+        assertTrue(Files.exists(oldest))
+    }
+
+    @Test fun initialAndHourlyMaintenanceRespectTemporaryFileAgeAndOwnership() = runBlocking {
+        val day = TimeUnit.DAYS.toMillis(1)
+        var now = 10 * day
+        fun file(name: String, age: Long) = Files.write(dir.resolve(name), byteArrayOf(1)).also {
+            Files.setLastModifiedTime(it, FileTime.fromMillis(now - age))
+        }
+        val expired = file("thumb-123.tmp", day + 1)
+        val fresh = file("thumb-456.tmp", day)
+        val unrelated = file("thumb-custom.tmp", 2 * day)
+        val shared = file("1.img", 2 * day)
+        val nested = Files.createDirectory(dir.resolve("thumb-789.tmp"))
+        val cache = ThumbnailCache(dir, clock = { now }) { png() }
+        assertEquals(1L, cache.diskSizeBytes())
+        assertFalse(Files.exists(expired))
+        assertTrue(Files.exists(fresh))
+        now += 100
+        val late = file("thumb-000.tmp", 2 * day)
+        repeat(10) { cache.load("pic$it") }
+        assertTrue(Files.exists(late))
+        now += TimeUnit.HOURS.toMillis(1)
+        cache.diskSizeBytes()
+        assertFalse(Files.exists(fresh))
+        assertFalse(Files.exists(late))
+        assertTrue(Files.exists(unrelated))
+        assertTrue(Files.exists(shared))
+        assertTrue(Files.isDirectory(nested))
+    }
+
+    @Test fun lockedOldTempIsRetriedAfterWindowsReleasesIt() = runBlocking {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        var now = System.currentTimeMillis()
+        val file = Files.write(dir.resolve("thumb-321.tmp"), byteArrayOf(3))
+        Files.setLastModifiedTime(file, FileTime.fromMillis(now - TimeUnit.DAYS.toMillis(2)))
+        val cache = ThumbnailCache(dir, clock = { now }) { png() }
+        Files.newByteChannel(file, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_DELETE).use {
+            assertEquals(1L, cache.diskSizeBytes())
+            assertTrue(Files.exists(file))
+        }
+        now += TimeUnit.HOURS.toMillis(1)
+        assertEquals(0L, cache.diskSizeBytes())
+        assertFalse(Files.exists(file))
+    }
+
+    @Test fun oversizedImageIsDisplayedWithoutDisplacingOtherDiskEntries() = runBlocking {
+        val bytes = png()
+        val cache = ThumbnailCache(dir, diskLimit = bytes.size.toLong()) { if (it == "big") png(1000) else bytes }
+        assertNotNull(cache.load("small"))
+        assertEquals(1000, cache.load("big")?.width)
+        assertEquals(bytes.size.toLong(), cache.diskSizeBytes())
+        assertTrue(Files.exists(cache.cacheFile("small")))
+        assertFalse(Files.exists(cache.cacheFile("big")))
     }
 }

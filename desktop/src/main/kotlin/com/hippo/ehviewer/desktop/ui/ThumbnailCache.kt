@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +61,8 @@ internal class ThumbnailCache(
     private val directory: Path,
     memoryLimit: Long = 64L * 1024 * 1024,
     private val write: (Path, ByteArray) -> Unit = { file, bytes -> Files.write(file, bytes) },
+    diskLimit: Long = ThumbnailDiskIndex.DEFAULT_LIMIT,
+    clock: () -> Long = System::currentTimeMillis,
     private val fetch: suspend (String) -> ByteArray?,
 ) {
     private val log = LoggerFactory.getLogger("EhViewer.Thumbnail")
@@ -68,7 +71,7 @@ internal class ThumbnailCache(
     private val memory = ThumbnailMemory(memoryLimit)
     private val flights = mutableMapOf<String, Flight>()
     private val disk = Mutex()
-    private val managed = Regex("""(?:[0-9a-f]{64}\.img|thumb-[0-9]+\.tmp)""")
+    private val index = ThumbnailDiskIndex(directory, disk, scope, diskLimit, clock)
 
     private inner class Flight(url: String) {
         var waiters = 0
@@ -87,7 +90,13 @@ internal class ThumbnailCache(
     suspend fun load(url: String): ImageBitmap? {
         currentCoroutineContext().ensureActive()
         val flight = synchronized(flights) {
-            memory[url]?.let { return it }
+            memory[url]?.let { bitmap ->
+                // Never wait on file IO on the UI thread. A hit only updates in-memory recency.
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    disk.withLock { index.memoryHit(cacheFile(url)) }
+                }
+                return bitmap
+            }
             val current = flights[url]?.takeUnless { it.task.isCompleted }
                 ?: Flight(url).also { flights[url] = it }
             current.waiters++
@@ -110,9 +119,10 @@ internal class ThumbnailCache(
     private suspend fun readOrFetch(url: String, flight: Flight): ImageBitmap? {
         val file = cacheFile(url)
         val cached = disk.withLock {
+            index.schedule()
             if (current(url, flight) && Files.isRegularFile(file, NOFOLLOW_LINKS)) {
                 try {
-                    Files.readAllBytes(file)
+                    Files.readAllBytes(file).also { index.accessed(file) }
                 } catch (_: java.io.IOException) {
                     null
                 }
@@ -121,7 +131,10 @@ internal class ThumbnailCache(
         val fromDisk = cached?.let(::decode)
         if (cached != null && fromDisk == null) {
             disk.withLock {
-                if (current(url, flight)) runCatching { Files.deleteIfExists(file) }
+                if (current(url, flight)) runCatching {
+                    Files.deleteIfExists(file)
+                    index.removed(file)
+                }
             }
         }
         currentCoroutineContext().ensureActive()
@@ -147,6 +160,7 @@ internal class ThumbnailCache(
     }
 
     private fun writeCache(file: Path, bytes: ByteArray) {
+        if (bytes.size > index.limit) return
         try {
             Files.createDirectories(directory)
             val temp = Files.createTempFile(directory, "thumb-", ".tmp")
@@ -157,6 +171,7 @@ internal class ThumbnailCache(
                 } catch (_: AtomicMoveNotSupportedException) {
                     Files.move(temp, file, REPLACE_EXISTING)
                 }
+                index.accessed(file, written = true)
             } finally {
                 Files.deleteIfExists(temp)
             }
@@ -172,27 +187,21 @@ internal class ThumbnailCache(
         return directory.resolve(HexFormat.of().formatHex(digest) + ".img")
     }
 
-    private fun visitFiles(action: (Path) -> Unit) {
-        if (Files.notExists(directory, NOFOLLOW_LINKS)) return
-        check(Files.isDirectory(directory, NOFOLLOW_LINKS))
-        Files.list(directory).use { files ->
-            files.filter { managed.matches(it.fileName.toString()) && Files.isRegularFile(it, NOFOLLOW_LINKS) }
-                .forEach(action)
-        }
-    }
-
     suspend fun diskSizeBytes(): Long = withContext(Dispatchers.IO) {
-        var total = 0L
+        disk.withLock { index.schedule() }?.join()
         try {
-            visitFiles { total += runCatching { Files.size(it) }.getOrDefault(0L) }
+            index.managedFiles().sumOf { file ->
+                if (Files.isRegularFile(file, NOFOLLOW_LINKS)) runCatching { Files.size(file) }.getOrDefault(0L) else 0L
+            }
         } catch (error: Exception) {
             log.debug("Cannot measure thumbnail cache", error)
+            0L
         }
-        total
     }
 
     suspend fun clear(): Boolean = withContext(Dispatchers.IO) {
         disk.withLock {
+            index.reset()
             // Outstanding callers can still display their results, but cannot publish to either cache.
             synchronized(flights) {
                 flights.clear()
@@ -200,7 +209,8 @@ internal class ThumbnailCache(
             }
             var success = true
             try {
-                visitFiles { file ->
+                for (file in index.managedFiles()) {
+                    if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                     try {
                         Files.deleteIfExists(file)
                     } catch (error: Exception) {

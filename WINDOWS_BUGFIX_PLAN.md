@@ -636,12 +636,22 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 ### 第 8 批修复结果
 
-- **内存预算**　`ThumbnailMemory` 按最近访问顺序淘汰位图，用 Skia 的 `rowBytes × height` 计算像素字节数。默认预算 64 MiB，单图超过预算仍可显示，但不计入驻留缓存。淘汰只释放缓存引用，避免关闭可见组件仍在使用的位图。预算不包含可见组件、正在解码的图片和其他进程内存，磁盘缓存没有新增容量限制。
+- **内存预算**　`ThumbnailMemory` 按最近访问顺序淘汰位图，用 Skia 的 `rowBytes × height` 计算像素字节数。默认预算 64 MiB，单图超过预算仍可显示，但不计入驻留缓存。淘汰只释放缓存引用，避免关闭可见组件仍在使用的位图。预算不包含可见组件、正在解码的图片和其他进程内存。
 - **请求共享与取消**　`ThumbnailCache` 独立管理同 URL 的请求，最多并发加载 6 个不同 URL。一个组件退出仅减少等待者数量，最后一个等待者退出时取消排队任务或 OkHttp 请求。失败后所有等待者均可重试。
 - **显示与重试**　`rememberThumbnail()` 区分加载、成功、失败。失败显示“重试”，同一网格位置切换 URL 时立即重置状态，旧响应不会覆盖新图片。空 URL 保留占位背景。
 - **磁盘与清空**　继续使用原有 URL 摘要文件名。损坏的磁盘图片会被删除并重新下载。写入或移动失败时在 `finally` 中清理临时文件，已解码图片仍可显示。清空时只处理受管的图片和临时文件，并隔离旧请求，防止清空后的迟到响应重新填充缓存。设置页在后台统计磁盘占用，清空失败会明确提示。
 
 新增 11 项自动化测试。[ThumbnailCacheTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailCacheTest.kt) 覆盖 2,000 个不同 URL 的真实 Skia 位图、淘汰顺序、并发上限、共享请求、取消、清空竞态、损坏文件、写入和移动失败。[ThumbnailStateTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailStateTest.kt) 用 Compose 运行时验证同一组件切换 URL、迟到结果和重试。全量重跑 Core 90 项、Desktop 201 项全部通过，无跳过。通过 OkHttp 拦截器模拟网络响应，未连接真实站点或手动滚动客户端测量进程内存。
+
+#### 第 8 批补充优化 · 缩略图磁盘预算与临时文件清理
+
+- **磁盘预算**　[ThumbnailDiskIndex.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailDiskIndex.kt) 统计文件名为 64 位小写十六进制摘要的 `.img` 文件。超过 512 MiB 后，后台按最久未使用优先的顺序清理，目标为预算的 90%（460.8 MiB）。清理异步执行，文件被占用或并发更新时可能暂时超出预算。单张下载图片超过预算时只跳过落盘，仍可显示。
+- **维护时机**　首次访问时后台核对目录，此后间隔一小时再有访问时复查。平时写入增量更新索引，磁盘命中刷新修改时间，内存命中只更新进程内访问顺序。删除前在磁盘互斥锁内复核索引条目、文件大小、修改时间和可用的文件标识，跳过刚命中或已替换的文件。
+- **临时文件**　自动清理仅处理缓存目录直属、名称匹配 `thumb-[0-9]+\.tmp` 且超过 24 小时的普通文件。写入与清理共用锁，Windows 占用导致删除失败时留待下次扫描。设置页统计包含受管临时文件，图片预算不含临时文件。
+- **手动清空**　取消后台维护，清除索引、内存、受管图片及所有年龄的受管临时文件。已在途请求仍可能占用 6 个加载名额中的一部分，迟到响应不能回填缓存。64 MiB 驻留位图预算不变。
+- **补充回归**　[ThumbnailCacheTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailCacheTest.kt) 新增 4 项，覆盖小预算下的淘汰顺序、重新打开缓存、超大图片、临时文件年龄与归属、Windows 占用解除后重试。[ThumbnailDiskIndexTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailDiskIndexTest.kt) 新增 2 项，在淘汰候选排序后暂停维护，验证同毫秒命中、文件替换和清空后同名重写均不会被旧任务误删。
+
+补充优化后全量重跑 Core 90 项、Desktop 207 项，共 297 项全部通过，无跳过。
 
 使用可控制响应顺序的假请求，结合 `SpiderQueenTest` 和界面状态测试。保留 B04 的跨画廊缓存隔离及旧会话取消测试。
 
@@ -735,7 +745,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 # M06 设置、H06、F02、B05
 .\gradlew.bat :desktop:test --tests "*DownloadDirectorySwitchTest" --tests "*PropertiesKeyValueStoreTest" --tests "*DesktopDataDirectoryMigrationTest" --configure-on-demand
 # M01 缩略图缓存、共享请求及组件重试
-.\gradlew.bat :desktop:test --tests "*ThumbnailCacheTest" --tests "*ThumbnailStateTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*Thumbnail*Test" --configure-on-demand
 # 目录选择、阅读缓存及阅读会话回归
 .\gradlew.bat :desktop:test --tests "*DesktopDataDirectoriesTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
 ```
@@ -778,4 +788,4 @@ fun filterIdSurvivesReloadAndUpdate() {
 | L05 | 本轮工作区 | 进度覆盖标签、旧快照回退、标签修改部分提交、已移除记录复活 | `SqliteRepositoriesTest`、`LibraryUpdatesTest`、`LatestRequestTest`、`RedownloadTest` 通过 | SQLite 回滚、并发移除与同步、扫描取消、列表与详情同步 |
 | B08 | 本轮工作区 | 旧请求覆盖新页面、订阅返回不重试或过早刷新 | `LatestRequestTest`、`WatchedControllerTest` 通过 | Swing 调度下模拟乱序返回、部分失败重试及并发编辑 |
 | B09 | 本轮工作区 | 未验证 Cookie 在保存和重启后被当作已登录 | `DesktopLoginTest` 通过 | 假凭证、数据库重开、退出后迟到响应、写盘失败回滚 |
-| M01 | 本轮工作区 | 缓存无上限、共享请求被首个组件取消、失败持续转圈、写盘残留临时文件 | `ThumbnailCacheTest` 10 项、`ThumbnailStateTest` 1 项通过 | Skia 位图、Compose 重组、OkHttp 模拟响应及 Windows 临时目录，未实测长时间浏览的进程内存 |
+| M01 | 本轮工作区 | 内存及磁盘缓存无上限、共享请求被首个组件取消、失败持续转圈、写盘残留临时文件 | `ThumbnailCacheTest` 14 项、`ThumbnailDiskIndexTest` 2 项、`ThumbnailStateTest` 1 项通过 | Skia 位图、Compose 重组、OkHttp 模拟响应、Windows 文件占用及小预算淘汰，未实测长时间浏览的进程内存 |
