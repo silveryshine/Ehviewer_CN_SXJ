@@ -12,7 +12,7 @@
 | H | High | H01–H06 | 第二轮 Gemini 审查原列为高危的问题 |
 | M | Medium | M01–M12 | 第二轮 Gemini 审查原列为中危的问题 |
 | L | Low | L01–L06 | 第二轮 Gemini 审查原列为低危的问题 |
-| F | Follow-up | F01–F02 | 初次修复后复查发现的补充问题 |
+| F | Follow-up | F01–F03 | 初次修复后复查发现的补充问题 |
 
 **当前修复顺序看 P0–P3 和任务依赖**，P0 优先级最高。例如 `M09 · P0` 表示第二轮原列中危的第 9 项。复测确认文件优先导入会产生重复记录，因此本计划将它提升到 P0，实施前先修 H01 和 L04。
 
@@ -21,7 +21,7 @@
 | 状态 | 数量 | 范围 |
 |---|---:|---|
 | 已修复，保留回归 | 4 | B01–B04 |
-| 数据库与归档已修复，保留回归 | 11 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03 |
+| 数据库与归档已修复，保留回归 | 12 | H01、L04、M09、H05、M08、H04、B07、M07、M12、L01、L03、F03 |
 | 下载引擎并发安全已修复，保留回归 | 3 | H03、M02、M04 |
 | 安全重下与分辨率已修复，保留回归 | 2 | B06、B10 |
 | 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分随第 6 批合并计数） |
@@ -42,6 +42,7 @@
 | 5 | 配置与数据目录安全 | M06（设置）、H06、F02、B05 |
 | 6 | 图片下载与 Spider 元数据 | M06（画廊元数据）、H02、M05、M03 |
 | 7 | 本地库与界面状态 | L05、B08、B09 |
+| 7 后补修 | Android 数据库导入前备份 | F03 |
 | 8 | 缩略图性能优化 | M01 |
 | 9 | 资源管理与异常处理 | L06、M10、F01 |
 
@@ -249,6 +250,16 @@ if (queen != null) {
 ## 数据库一致性与 Android 互通
 
 定位于 `platform/SqliteRepositories.kt`、`importer/AndroidDbImporter.kt` 和 `AndroidDbExporter.kt`。H01、L04 应先于 M09 完成。H05 可独立修复。
+
+### F03 · P2　连续导入 Android 数据库时，备份文件同名导致导入失败
+
+相关源码　[AndroidDbImporter.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/importer/AndroidDbImporter.kt) 和 [AndroidDbImporterTest.kt](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/importer/AndroidDbImporterTest.kt)
+
+**复现与原因**　将时钟固定在同一毫秒，向同一桌面库连续导入。旧实现只用毫秒时间戳命名，第二次执行 SQLite `VACUUM INTO` 遇到已有非空文件会报 `output file already exists`。预先放置同名空文件时，SQLite 会直接写入该文件。
+
+**修复行为**　`backupBeforeImport()` 用 `Files.createFile` 独占创建原格式的 `ehviewer-backup-yyyyMMdd-HHmmss-SSS.db`。仅当文件已存在时在扩展名前依次追加 `-1`、`-2` 等序号，保留所有旧文件。备份失败时尝试清理本次新建的文件并抛出原异常，不开始导入。成功后 `backupPath` 返回实际备份路径，后续导入失败也保留已完成的备份。
+
+- [x] **验收 F03**　`sameMillisecondImportsPreserveEveryPreImportSnapshot` 固定时间连续导入三次，逐份重开数据库核对各次导入前的数据。`existingEmptyFileIsNotUsedAndBackupFailureDoesNotStartImport` 验证已有空文件不变、归档恢复期间备份被拒绝时不残留占位文件且不写入导入数据。两项均在修复前失败、修复后通过。全量重跑 Core 90 项、Desktop 190 项全部通过，无跳过。
 
 ### H01 · P0　重新查询黑名单、过滤规则或快捷搜索后丢失 ID，导致删除无效或更新变成新增
 
@@ -608,7 +619,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 新增 6 项自动化测试。1 项覆盖本地库旧请求迟到成功或失败及扫描取消，3 项覆盖同步与移除交错、数据库重开、事务失败后活跃任务继续下载及普通删除语义，2 项覆盖跨页面编辑结束顺序和取消。两个跨页面测试修复前均失败。使用真实 SQLite、Swing 调度和模拟网络，未手动运行客户端。
 
-全量重跑 Core 90 项、Desktop 188 项全部通过，无跳过。首次全量运行中，`AndroidDbImporterTest.quickSearchRatingAndBothPageBoundsDistinguishSearches` 连续导入时遇到 SQLite 备份目标已存在。备份文件名仅精确到毫秒，疑似同名冲突。未改动导入逻辑，原样重跑通过。
+全量重跑 Core 90 项、Desktop 188 项全部通过，无跳过。首次全量运行中，`AndroidDbImporterTest.quickSearchRatingAndBothPageBoundsDistinguishSearches` 连续导入时遇到 SQLite 备份目标已存在。后续已用固定时钟复现并修复，详见 F03。
 
 ### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
 
@@ -697,7 +708,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 在仓库根目录使用 PowerShell 和 JDK 21，环境配置见 [RUN_DESKTOP.md](RUN_DESKTOP.md)。以下为现有测试类的筛选命令。新增用例需放进对应类或加上新的 `--tests` 参数。测试类存在不代表已经覆盖上文缺陷。
 
 ```powershell
-# H01、L04、M09、H05、M08、L05
+# H01、L04、M09、H05、M08、L05、F03
 .\gradlew.bat :desktop:test --tests "*SqliteRepositoriesTest" --tests "*AndroidDbImporterTest" --tests "*AndroidDbExporterTest" --configure-on-demand
 # B08、B09
 .\gradlew.bat :desktop:test --tests "*LatestRequestTest" --tests "*WatchedControllerTest" --tests "*DesktopLoginTest" --tests "*SqliteCookieStoreTest" --configure-on-demand
@@ -728,6 +739,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 | 编号 | 修复提交或工作区状态 | 基线失败表现 | 回归用例及结果 | Windows 实测与剩余风险 |
 |---|---|---|---|---|
 | H01 | `c826ca39` | 重查 ID 为空 | `sqlIdsSurviveReloadAndOverrideStaleJson` 通过 | 兼容缺失或错误的 JSON ID，保留存量重复行 |
+| F03 | 本轮工作区 | 同毫秒连续导入时备份同名，已有空文件被写入 | `AndroidDbImporterTest` 7 项通过 | Windows 临时目录、真实 SQLite、固定时钟及备份失败清理 |
 | L04 | `c826ca39` | 不同条件被合并 | `quickSearchRatingAndBothPageBoundsDistinguishSearches` 通过 | 两种导入策略均覆盖 |
 | M09 | `c826ca39` | 文件优先反复插入 | `repeatedImportsRespectPolicyAndPreserveIds` 通过 | 验证重复导入及源文件内部同键记录 |
 | H05 | `c826ca39` | 多页主键冲突、失败后旧文件被替换 | `AndroidDbExporterTest` 全部通过 | Windows 目标被占用时旧内容不变，解锁后可重试。每个 gid 导出最新书签，同时间取较大页码。文件系统不支持原子替换时导出失败并保留旧文件 |

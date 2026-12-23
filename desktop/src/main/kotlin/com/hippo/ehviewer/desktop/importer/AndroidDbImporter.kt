@@ -11,11 +11,13 @@ import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
+import java.time.Clock
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -26,9 +28,10 @@ import java.time.format.DateTimeFormatter
  * - 导入前用 SQLite VACUUM INTO 备份桌面库；
  * - 整个导入在一个事务里，失败回滚。
  */
-class AndroidDbImporter(
+class AndroidDbImporter @JvmOverloads constructor(
     private val repositories: SqliteRepositories,
     private val androidDatabase: Path,
+    private val clock: Clock = Clock.systemDefaultZone(),
 ) {
 
     enum class ConflictPolicy {
@@ -42,10 +45,7 @@ class AndroidDbImporter(
         val result = AndroidImportResult()
         result.androidDatabasePath = androidDatabase.toAbsolutePath().toString()
 
-        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"))
-        val backup = repositories.databaseFile.resolveSibling("ehviewer-backup-$stamp.db")
-        repositories.backupTo(backup)
-        result.backupPath = backup.toAbsolutePath().toString()
+        result.backupPath = backupBeforeImport().toAbsolutePath().toString()
 
         DriverManager.getConnection("jdbc:sqlite:${androidDatabase.toAbsolutePath()}").use { conn ->
             repositories.inTransaction {
@@ -62,6 +62,29 @@ class AndroidDbImporter(
             }
         }
         return result
+    }
+
+    private fun backupBeforeImport(): Path {
+        val stamp = LocalDateTime.now(clock).format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS"))
+        var sequence = 0
+        while (true) {
+            val suffix = if (sequence == 0) "" else "-$sequence"
+            val backup = repositories.databaseFile.resolveSibling("ehviewer-backup-$stamp$suffix.db")
+            try {
+                // VACUUM INTO accepts an empty file. Reserve it exclusively before writing.
+                Files.createFile(backup)
+            } catch (_: FileAlreadyExistsException) {
+                sequence++
+                continue
+            }
+            try {
+                repositories.backupTo(backup)
+                return backup
+            } catch (failure: Throwable) {
+                runCatching { Files.deleteIfExists(backup) }.onFailure(failure::addSuppressed)
+                throw failure
+            }
+        }
     }
 
     private fun tableExists(connection: Connection, table: String): Boolean =

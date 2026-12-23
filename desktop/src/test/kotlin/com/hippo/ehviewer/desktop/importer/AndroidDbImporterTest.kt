@@ -1,9 +1,11 @@
 package com.hippo.ehviewer.desktop.importer
 
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.desktop.archive.ArchiveJournal
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
@@ -11,9 +13,59 @@ import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 
 class AndroidDbImporterTest {
     @get:Rule val tmp = TemporaryFolder()
+    private val fixedClock = Clock.fixed(Instant.parse("2026-01-02T03:04:05.006Z"), ZoneOffset.UTC)
+    private val backupBase = "ehviewer-backup-20260102-030405-006"
+
+    @Test
+    fun sameMillisecondImportsPreserveEveryPreImportSnapshot() {
+        val dir = tmp.newFolder().toPath()
+        val source = dir.resolve("input.db")
+        createAndroidDb(source)
+        SqliteRepositories(dir.resolve("desktop.db")).use { db ->
+            val importer = AndroidDbImporter(db, source, fixedClock)
+            val backups = List(3) { index ->
+                db.downloads().upsert(DownloadInfo(99).apply { title = "before-$index" })
+                Path.of(importer.importFromAndroid().backupPath)
+            }
+            assertEquals(dir.resolve("$backupBase.db"), backups.first())
+            assertEquals(3, backups.distinct().size)
+            backups.forEachIndexed { index, path ->
+                assertTrue(Files.size(path) > 0)
+                SqliteRepositories(path).use { snapshot ->
+                    assertEquals("before-$index", snapshot.downloads().get(99)!!.title)
+                    assertEquals(index > 0, snapshot.downloads().get(1) != null)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun existingEmptyFileIsNotUsedAndBackupFailureDoesNotStartImport() {
+        val dir = tmp.newFolder().toPath()
+        val source = dir.resolve("input.db")
+        createAndroidDb(source)
+        val occupied = Files.createFile(dir.resolve("$backupBase.db"))
+        SqliteRepositories(dir.resolve("desktop.db")).use { db ->
+            val importer = AndroidDbImporter(db, source, fixedClock)
+            val work = dir.resolve("pending")
+            db.beginInstall(ArchiveJournal(work, 42))
+            assertThrows(IllegalStateException::class.java) { importer.importFromAndroid() }
+            assertTrue(db.downloads().getAll().isEmpty())
+            assertEquals(listOf(occupied), Files.list(dir).use { files ->
+                files.filter { it.fileName.toString().startsWith(backupBase) }.toList()
+            })
+            db.finishInstall(work)
+            val backup = Path.of(importer.importFromAndroid().backupPath)
+            assertEquals(0L, Files.size(occupied))
+            assertTrue(Files.size(backup) > 0)
+        }
+    }
 
     @Test
     fun repeatedImportsRespectPolicyAndPreserveIds() {
