@@ -27,11 +27,12 @@
 | 配置与数据目录已修复，保留回归 | 3 | H06、F02、B05（M06 设置部分随第 6 批合并计数） |
 | 图片下载与 Spider 元数据已修复，保留回归 | 4 | M06、H02、M05、M03 |
 | 本地库与界面状态已修复，保留回归 | 3 | L05、B08、B09 |
-| 待修复或防御性加固 | 4 | M01、M10、L06、F01 |
+| 缩略图性能优化已修复，保留回归 | 1 | M01 |
+| 待修复或防御性加固 | 3 | L06、M10、F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前七批已完成，下一步处理第 8 批缩略图性能优化（M01）。F01 留到第 9 批处理。M06 跨两批实施，统计时只算一个问题。
+**执行顺序** 前八批已完成，下一步处理第 9 批资源管理与异常处理（L06、M10、F01）。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -623,7 +624,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 ### M01 · P1　长时间浏览画廊时缩略图缓存持续增长，图片加载失败后列表仍一直显示加载动画
 
-相关源码　[Thumbnails.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/Thumbnails.kt)
+相关源码　[Thumbnails.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/Thumbnails.kt)、[ThumbnailCache.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailCache.kt)、[SettingsPane.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/SettingsPane.kt)
 
 **代码位置与原因**　`Thumbnails.kt` 的 `ThumbnailLoader.memory` 无淘汰上限。`load()` 捕获所有异常并向共享请求返回 null，`Thumbnail()` 用同一 null 表示加载中和失败。
 
@@ -631,7 +632,16 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`Thumbnails.kt` 按位图字节预算淘汰，隔离共享请求和单个调用者取消，提供失败与重试状态，清理临时文件。
 
-- [ ] **验收 M01**　滚动大量不同图片后缓存受限，同 URL 首个组件退出不影响其他组件，加载失败停止转圈。
+- [x] **验收 M01**　大量不同 URL 的位图缓存受限，同 URL 首个组件退出不影响其他组件，加载失败停止转圈并可重试。
+
+### 第 8 批修复结果
+
+- **内存预算**　`ThumbnailMemory` 按最近访问顺序淘汰位图，用 Skia 的 `rowBytes × height` 计算像素字节数。默认预算 64 MiB，单图超过预算仍可显示，但不计入驻留缓存。淘汰只释放缓存引用，避免关闭可见组件仍在使用的位图。预算不包含可见组件、正在解码的图片和其他进程内存，磁盘缓存没有新增容量限制。
+- **请求共享与取消**　`ThumbnailCache` 独立管理同 URL 的请求，最多并发加载 6 个不同 URL。一个组件退出仅减少等待者数量，最后一个等待者退出时取消排队任务或 OkHttp 请求。失败后所有等待者均可重试。
+- **显示与重试**　`rememberThumbnail()` 区分加载、成功、失败。失败显示“重试”，同一网格位置切换 URL 时立即重置状态，旧响应不会覆盖新图片。空 URL 保留占位背景。
+- **磁盘与清空**　继续使用原有 URL 摘要文件名。损坏的磁盘图片会被删除并重新下载。写入或移动失败时在 `finally` 中清理临时文件，已解码图片仍可显示。清空时只处理受管的图片和临时文件，并隔离旧请求，防止清空后的迟到响应重新填充缓存。设置页在后台统计磁盘占用，清空失败会明确提示。
+
+新增 11 项自动化测试。[ThumbnailCacheTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailCacheTest.kt) 覆盖 2,000 个不同 URL 的真实 Skia 位图、淘汰顺序、并发上限、共享请求、取消、清空竞态、损坏文件、写入和移动失败。[ThumbnailStateTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ThumbnailStateTest.kt) 用 Compose 运行时验证同一组件切换 URL、迟到结果和重试。全量重跑 Core 90 项、Desktop 201 项全部通过，无跳过。通过 OkHttp 拦截器模拟网络响应，未连接真实站点或手动滚动客户端测量进程内存。
 
 使用可控制响应顺序的假请求，结合 `SpiderQueenTest` 和界面状态测试。保留 B04 的跨画廊缓存隔离及旧会话取消测试。
 
@@ -724,6 +734,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*SpiderMetadataTest" --configure-on-demand
 # M06 设置、H06、F02、B05
 .\gradlew.bat :desktop:test --tests "*DownloadDirectorySwitchTest" --tests "*PropertiesKeyValueStoreTest" --tests "*DesktopDataDirectoryMigrationTest" --configure-on-demand
+# M01 缩略图缓存、共享请求及组件重试
+.\gradlew.bat :desktop:test --tests "*ThumbnailCacheTest" --tests "*ThumbnailStateTest" --configure-on-demand
 # 目录选择、阅读缓存及阅读会话回归
 .\gradlew.bat :desktop:test --tests "*DesktopDataDirectoriesTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
 ```
@@ -766,3 +778,4 @@ fun filterIdSurvivesReloadAndUpdate() {
 | L05 | 本轮工作区 | 进度覆盖标签、旧快照回退、标签修改部分提交、已移除记录复活 | `SqliteRepositoriesTest`、`LibraryUpdatesTest`、`LatestRequestTest`、`RedownloadTest` 通过 | SQLite 回滚、并发移除与同步、扫描取消、列表与详情同步 |
 | B08 | 本轮工作区 | 旧请求覆盖新页面、订阅返回不重试或过早刷新 | `LatestRequestTest`、`WatchedControllerTest` 通过 | Swing 调度下模拟乱序返回、部分失败重试及并发编辑 |
 | B09 | 本轮工作区 | 未验证 Cookie 在保存和重启后被当作已登录 | `DesktopLoginTest` 通过 | 假凭证、数据库重开、退出后迟到响应、写盘失败回滚 |
+| M01 | 本轮工作区 | 缓存无上限、共享请求被首个组件取消、失败持续转圈、写盘残留临时文件 | `ThumbnailCacheTest` 10 项、`ThumbnailStateTest` 1 项通过 | Skia 位图、Compose 重组、OkHttp 模拟响应及 Windows 临时目录，未实测长时间浏览的进程内存 |

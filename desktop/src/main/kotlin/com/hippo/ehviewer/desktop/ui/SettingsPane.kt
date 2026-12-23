@@ -91,7 +91,12 @@ fun SettingsPane(viewModel: MainViewModel) {
     var filterText by remember { mutableStateOf("") }
     var blackName by remember { mutableStateOf("") }
     var filterRevision by remember { mutableStateOf(0) }
-    var thumbCacheSize by remember { mutableStateOf(ThumbnailLoader.cacheSizeBytes()) }
+    var thumbCacheSize by remember { mutableStateOf<Long?>(null) }
+    var clearingThumbnails by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val size = ThumbnailLoader.cacheSizeBytes()
+        if (thumbCacheSize == null) thumbCacheSize = size
+    }
     var readCacheSize by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         readCacheSize = withContext(Dispatchers.IO) { ReadPageCache.sizeBytes() }
@@ -237,12 +242,17 @@ fun SettingsPane(viewModel: MainViewModel) {
         }
 
         SettingsSection("缩略图缓存") {
-            Text(formatSize(thumbCacheSize), style = MaterialTheme.typography.bodyMedium)
-            Button(onClick = {
+            Text(thumbCacheSize?.let { formatSize(it) } ?: "正在统计…", style = MaterialTheme.typography.bodyMedium)
+            Button(enabled = !clearingThumbnails, onClick = {
+                clearingThumbnails = true
                 scope.launch {
-                    ThumbnailLoader.clear()
-                    thumbCacheSize = ThumbnailLoader.cacheSizeBytes()
-                    message = "缩略图缓存已清空"
+                    try {
+                        val cleared = ThumbnailLoader.clear()
+                        thumbCacheSize = ThumbnailLoader.cacheSizeBytes()
+                        message = if (cleared) "缩略图缓存已清空" else "部分缩略图缓存未能清除，请稍后重试"
+                    } finally {
+                        clearingThumbnails = false
+                    }
                 }
             }) { Text("清空缓存") }
         }
