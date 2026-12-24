@@ -157,6 +157,13 @@ class AndroidDbImporter @JvmOverloads constructor(
     }
 
     private fun importDirnames(connection: Connection, policy: ConflictPolicy, result: AndroidImportResult) {
+        val existingByGid = repositories.downloads().getDirnames()
+        val ownerByLowerName = HashMap<String, Long>()
+        for ((existingGid, existingName) in existingByGid) {
+            if (SpiderDen.isValidDirectoryName(existingName)) {
+                ownerByLowerName[existingName.lowercase(java.util.Locale.ROOT)] = existingGid
+            }
+        }
         val rows = query(connection, "SELECT * FROM DOWNLOAD_DIRNAME") { rs ->
             rs.getLong("GID") to rs.getString("DIRNAME")
         }
@@ -169,7 +176,17 @@ class AndroidDbImporter @JvmOverloads constructor(
                 result.skipped++
                 continue
             }
+            val key = dirname.lowercase(java.util.Locale.ROOT)
+            val owner = ownerByLowerName[key]
+            if (owner != null && owner != gid) {
+                result.skipped++
+                continue
+            }
+            existingByGid[gid]?.lowercase(java.util.Locale.ROOT)?.let { oldKey ->
+                if (ownerByLowerName[oldKey] == gid) ownerByLowerName.remove(oldKey)
+            }
             repositories.downloads().putDirname(gid, dirname)
+            ownerByLowerName[key] = gid
             result.dirnames++
         }
     }

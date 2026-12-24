@@ -60,6 +60,12 @@ class NioStorage(val downloadDirectory: Path) : Storage {
 
     override fun downloadDir(): StorageRef = NioStorageRef(downloadDirectory)
 
+    override fun galleryDir(name: String, create: Boolean): StorageRef? = try {
+        NioStorageRef(resolveGalleryDirectory(downloadDirectory, name, createIfMissing = create))
+    } catch (_: Exception) {
+        null
+    }
+
     // Leave space for the replacement workspace, page number and unique .part suffix.
     override fun galleryNameLimit(): Int =
         (259 - downloadDirectory.toAbsolutePath().normalize().toString().length - 100).coerceIn(21, 120)
@@ -67,9 +73,16 @@ class NioStorage(val downloadDirectory: Path) : Storage {
     override fun ensureDirectory(dir: StorageRef): Boolean {
         val path = (dir as? NioStorageRef)?.path ?: return false
         return try {
+            val normalizedRoot = downloadDirectory.toAbsolutePath().normalize()
+            val normalizedPath = path.toAbsolutePath().normalize()
+            if (normalizedPath != normalizedRoot && normalizedPath.parent == normalizedRoot) {
+                val leaf = normalizedPath.fileName?.toString() ?: return false
+                resolveGalleryDirectory(downloadDirectory, leaf, createIfMissing = true)
+                return true
+            }
             Files.createDirectories(path)
             Files.isDirectory(path)
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             false
         }
     }

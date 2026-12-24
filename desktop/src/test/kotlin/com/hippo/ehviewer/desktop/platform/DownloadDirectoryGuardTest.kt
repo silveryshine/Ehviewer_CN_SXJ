@@ -4,6 +4,8 @@ import com.hippo.ehviewer.desktop.archive.ArchiveJournal
 import com.hippo.ehviewer.desktop.archive.InstallPhase
 import com.hippo.ehviewer.desktop.archive.recoverArchiveInstall
 import com.hippo.ehviewer.desktop.importer.AndroidDbImporter
+import com.hippo.ehviewer.client.data.GalleryInfo
+import com.hippo.ehviewer.core.repo.CoreRepositories
 import com.hippo.ehviewer.spider.SpiderDen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,7 +29,7 @@ class DownloadDirectoryGuardTest {
     fun rejectsInvalidLeafNamesAndPreservesValidLegacyChineseName() {
         val invalid = listOf(
             null, "", "   ", ".", "..", "../outside", "a/b", "a\\b",
-            "C:\\Windows", "123:stream", "CON", "NUL.txt", "COM1",
+            "C:\\Windows", "123:stream", "CON", "NUL.txt", "COM1", "CONIN$", "CONOUT$", "CLOCK$",
             "123-trailing.", "123-trailing ", "bad\u0000name", "a".repeat(256),
         )
         for (name in invalid) {
@@ -64,6 +66,28 @@ class DownloadDirectoryGuardTest {
     }
 
     @Test
+    fun rejectsDuplicateDirnameAliasesAcrossDifferentGids() {
+        val dir = tmp.newFolder().toPath()
+        val androidDb = dir.resolve("android-alias.db")
+        DriverManager.getConnection("jdbc:sqlite:${androidDb.toAbsolutePath()}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("CREATE TABLE DOWNLOAD_DIRNAME (GID INTEGER PRIMARY KEY, DIRNAME TEXT)")
+                st.execute("INSERT INTO DOWNLOAD_DIRNAME VALUES (10, 'Shared-Gallery')")
+                st.execute("INSERT INTO DOWNLOAD_DIRNAME VALUES (20, 'shared-gallery')")
+            }
+        }
+        SqliteRepositories(dir.resolve("desktop.db")).use { repos ->
+            val result = AndroidDbImporter(repos, androidDb).importFromAndroid()
+            assertEquals(1, result.dirnames)
+            assertEquals(1, result.skipped)
+            assertEquals("Shared-Gallery", repos.downloads().getDirname(10))
+            assertNull(repos.downloads().getDirname(20))
+            assertTrue(SpiderDen.isDirnameOwnedByOther(repos, 20L, "shared-gallery"))
+            assertFalse(SpiderDen.isDirnameOwnedByOther(repos, 10L, "shared-gallery"))
+        }
+    }
+
+    @Test
     fun windowsJunctionIsRejectedByResolveDeleteAndRecovery() {
         if (!System.getProperty("os.name").lowercase().contains("win")) return
 
@@ -78,6 +102,14 @@ class DownloadDirectoryGuardTest {
         assertThrows(IllegalStateException::class.java) {
             resolveGalleryDirectory(root, "100-gallery", createIfMissing = false)
         }
+        val storage = NioStorage(root)
+        assertNull(storage.galleryDir("100-gallery", false))
+        assertNull(storage.galleryDir("100-gallery", true))
+        val info = GalleryInfo().apply { gid = 100L; title = "gallery" }
+        val den = SpiderDen(storage, info)
+        assertFalse(den.prepareDownloadStorage())
+        assertNull(den.downloadDir)
+        assertNull(SpiderDen.findImageFile(den.downloadDir, 0))
         assertFalse(deleteGalleryTreeSafely(root, "100-gallery"))
         assertEquals("keep-me", Files.readString(sentinel))
 
@@ -101,7 +133,12 @@ class DownloadDirectoryGuardTest {
             // Restore real directory and retry recovery: should now succeed and clear pending transaction.
             Files.delete(topJunction)
             Files.createDirectory(topJunction)
-            recoverArchiveInstall(repos)
+            // Recovery against a different expected download root must refuse and preserve transaction.
+            val otherRoot = Files.createDirectory(sandbox.resolve("other-downloads"))
+            assertThrows(IOException::class.java) { recoverArchiveInstall(repos, otherRoot) }
+            assertNotNull(repos.pendingInstall())
+
+            recoverArchiveInstall(repos, root)
             assertNull(repos.pendingInstall())
             assertEquals("keep-me", Files.readString(sentinel))
         }

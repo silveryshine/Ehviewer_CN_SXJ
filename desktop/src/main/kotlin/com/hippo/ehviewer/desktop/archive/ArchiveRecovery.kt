@@ -99,7 +99,7 @@ internal data class ArchiveJournal(
     }
 }
 
-internal fun recoverArchiveInstall(repos: SqliteRepositories) {
+internal fun recoverArchiveInstall(repos: SqliteRepositories, expectedDownloadRoot: Path? = null) {
     val entry = repos.pendingInstall() ?: return
     val work = entry.work
     try {
@@ -109,6 +109,15 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
         val id = UUID.fromString(name.removePrefix(prefix))
         require(work.isAbsolute && work.normalize() == work && name == "$prefix$id")
         val targetParent = entry.target.parent ?: throw IOException("画廊目录父路径无效：${entry.target}")
+        if (expectedDownloadRoot != null) {
+            val normalizedExpected = expectedDownloadRoot.toAbsolutePath().normalize()
+            check(targetParent.toAbsolutePath().normalize() == normalizedExpected) {
+                "归档恢复目标不在当前下载根目录内：${entry.target}"
+            }
+            check(entry.target.toRealPath().parent == normalizedExpected.toRealPath()) {
+                "归档恢复目标或下载根目录已重定向：${entry.target}"
+            }
+        }
         verifyChildDirectory(targetParent, entry.target, "画廊目录")
         if (!Files.notExists(work, NOFOLLOW_LINKS)) {
             verifyChildDirectory(entry.target, work, "归档工作目录")

@@ -1429,8 +1429,12 @@ class MainViewModel {
 
     private fun archiveTarget(task: ArchiveTask): java.nio.file.Path {
         val storage = DesktopBootstrap.get().storage()
-        val dir = SpiderDen.getGalleryDownloadDir(storage, task.toGalleryDetail()) as NioStorageRef
+        val dir = SpiderDen.getGalleryDownloadDir(storage, task.toGalleryDetail()) as? NioStorageRef
+            ?: throw IllegalArgumentException("归档下载目录无效或存在目录冲突")
         val root = (storage.downloadDir() as NioStorageRef).path
+        val normalizedRoot = root.toAbsolutePath().normalize()
+        val normalizedDir = dir.path.toAbsolutePath().normalize()
+        require(normalizedDir.parent == normalizedRoot) { "归档下载目录越界：$normalizedDir" }
         val leaf = dir.path.fileName?.toString() ?: throw IllegalArgumentException("归档下载目录无效：${dir.path}")
         return resolveGalleryDirectory(root, leaf, createIfMissing = true)
     }
@@ -2268,7 +2272,9 @@ class MainViewModel {
         val storage = platform.storage()
         val knownPages = maxOf(item.pages, downloadInfo?.pages ?: 0).coerceAtLeast(0)
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
-            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
+            ?: validateGalleryLeafName(item.sourcePath)
+                ?.takeUnless { SpiderDen.isDirnameOwnedByOther(platform.repositories, item.gid, it) }
+                ?.let { storage.galleryDir(it, false) }
         val cached = libraryScanCache[item.gid]
         val children: List<StorageRef>
         val fingerprint = StringBuilder()
@@ -2518,6 +2524,7 @@ class MainViewModel {
             val stored = platform.repositories.downloads().getDirname(item.gid)
             val leaf = validateGalleryLeafName(stored) ?: validateGalleryLeafName(item.sourcePath)
                 ?: return stored == null && item.sourcePath == null
+            if (SpiderDen.isDirnameOwnedByOther(platform.repositories, item.gid, leaf)) return false
             return deleteGalleryTreeSafely(platform.currentDownloadDirectory(), leaf)
         }
         val path = item.sourcePath ?: return true
@@ -2535,9 +2542,12 @@ class MainViewModel {
         isCurrentOrigin(item.imageMode)
 
     private fun hasLocalLibraryImages(item: LibraryItem): Boolean {
-        val storage = DesktopBootstrap.get().storage()
+        val platform = DesktopBootstrap.get()
+        val storage = platform.storage()
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
-            ?: validateGalleryLeafName(item.sourcePath)?.let { storage.downloadDir().child(it) }
+            ?: validateGalleryLeafName(item.sourcePath)
+                ?.takeUnless { SpiderDen.isDirnameOwnedByOther(platform.repositories, item.gid, it) }
+                ?.let { storage.galleryDir(it, false) }
             ?: return false
         if (!dir.exists() || !dir.isDirectory()) return false
         val children = dir.children() ?: return false

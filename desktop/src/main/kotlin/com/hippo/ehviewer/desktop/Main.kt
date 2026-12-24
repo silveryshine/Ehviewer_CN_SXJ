@@ -115,7 +115,10 @@ fun main(args: Array<String>) {
     // Resolve interrupted file replacements before starting any reader or download worker.
     while (true) {
         try {
-            com.hippo.ehviewer.desktop.archive.recoverArchiveInstall(platform.repositories)
+            com.hippo.ehviewer.desktop.archive.recoverArchiveInstall(
+                platform.repositories,
+                platform.currentDownloadDirectory(),
+            )
             break
         } catch (e: Exception) {
             org.slf4j.LoggerFactory.getLogger("EhViewer.Bootstrap").error("Archive recovery failed", e)

@@ -2,6 +2,8 @@ package com.hippo.ehviewer.desktop.ui
 
 import com.hippo.ehviewer.client.data.ArchiverData
 import com.hippo.ehviewer.client.data.GalleryDetail
+import com.hippo.ehviewer.desktop.archive.ArchiveTask
+import com.hippo.ehviewer.desktop.archive.ArchiveTaskStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +84,15 @@ class ArchiveDialogControllerTest {
             assertEquals(1002L, submission!!.detail.gid)
             assertEquals("tokB", submission.detail.token)
             assertEquals("https://e-hentai.org/form/B", submission.formUrl)
+
+            // Unrelated task progress must not overwrite current dialog state.
+            val unrelatedTask = ArchiveTask(
+                id = 99L, gid = 9999L, token = "tokX", title = "Other",
+                archiveUrl = "", formUrl = "", origin = true, tempPath = "",
+                status = ArchiveTaskStatus.FAILED, error = "other failed",
+            )
+            SwingUtilities.invokeAndWait { controller.syncTask(unrelatedTask) }
+            assertNull(controller.state?.error)
         } finally {
             scope.cancel()
         }

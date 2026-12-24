@@ -56,7 +56,10 @@ internal fun installArchive(
 
 internal fun pageReplacement(root: Path, repos: SqliteRepositories) =
     DownloadEngine.PageReplacement { info, directory, download, checkActive, guard ->
-        val raw = (directory as NioStorageRef).path
+        val raw = (directory as? NioStorageRef)?.path ?: throw IllegalArgumentException("重下目录无效：$directory")
+        val normalizedRoot = root.toAbsolutePath().normalize()
+        val normalizedRaw = raw.toAbsolutePath().normalize()
+        require(normalizedRaw.parent == normalizedRoot) { "重下目录越界：$normalizedRaw" }
         val leaf = raw.fileName?.toString() ?: throw IllegalArgumentException("重下目录无效：$raw")
         val target = resolveGalleryDirectory(root, leaf, createIfMissing = true)
         installPages(target, repos, info.gid, true, checkActive::run, stage = { staged ->
@@ -145,7 +148,7 @@ private fun installPages(
         }
     } catch (failure: Throwable) {
         try {
-            recoverArchiveInstall(repos)
+            recoverArchiveInstall(repos, normalizedTarget.parent)
         } catch (recovery: Exception) {
             recovery.addSuppressed(failure)
             throw recovery
@@ -154,7 +157,7 @@ private fun installPages(
     }
     // A cleanup error after commit must never trigger rollback.
     try {
-        recoverArchiveInstall(repos)
+        recoverArchiveInstall(repos, normalizedTarget.parent)
     } catch (e: IOException) {
         log.warn("归档已提交，下次启动将重试清理 $work", e)
     }

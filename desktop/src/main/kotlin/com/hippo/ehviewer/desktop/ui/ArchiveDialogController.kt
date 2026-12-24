@@ -84,6 +84,7 @@ internal class ArchiveDialogController(
 
     fun syncTask(task: ArchiveTask) {
         val current = state ?: return
+        if (current.detail?.gid != task.gid) return
         val downloading = task.status == ArchiveTaskStatus.DOWNLOADING
         state = current.copy(
             active = downloading || task.status == ArchiveTaskStatus.EXTRACTING,

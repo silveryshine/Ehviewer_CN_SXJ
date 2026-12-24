@@ -396,9 +396,12 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             if (existing != null) {
                 var changed = false
                 if (existing.sourcePath == null) {
-                    existing.sourcePath = dirnames[info.gid]
-                    existing.downloadDirname = existing.sourcePath
-                    changed = true
+                    val validDir = dirnames[info.gid]?.takeIf { com.hippo.ehviewer.spider.SpiderDen.isValidDirectoryName(it) }
+                    if (validDir != null) {
+                        existing.sourcePath = validDir
+                        existing.downloadDirname = validDir
+                        changed = true
+                    }
                 }
                 if (existing.imageMode != info.imageMode) {
                     existing.imageMode = info.imageMode
@@ -429,7 +432,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                 pages = knownPages
                 total = knownPages
                 sourceType = LibraryItem.SOURCE_DOWNLOAD
-                sourcePath = dirnames[info.gid]
+                sourcePath = dirnames[info.gid]?.takeIf { com.hippo.ehviewer.spider.SpiderDen.isValidDirectoryName(it) }
                 downloadDirname = sourcePath
                 label = info.label
                 addedTime = info.time

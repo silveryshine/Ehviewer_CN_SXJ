@@ -7,6 +7,7 @@ import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
 
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -17,7 +18,7 @@ public final class SpiderDen {
 
     private static final Pattern INVALID_FILENAME = Pattern.compile("[\\x00-\\x1f\\\\/:*?\"<>|]");
     private static final Pattern DEVICE_NAME = Pattern.compile(
-            "(?i)^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *(?:\\.|$)");
+            "(?i)^(?:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|CLOCK\\$|(?:COM|LPT)[1-9¹²³]) *(?:\\.|$)");
 
     // With dot，与 Android GalleryProvider2 保持一致
     public static final String[] SUPPORT_IMAGE_EXTENSIONS = {
@@ -39,20 +40,46 @@ public final class SpiderDen {
             return null;
         }
         String dirname = usableName(repos.downloads().getDirname(info.gid), storage, info.gid);
-        return dirname == null ? null : storage.downloadDir().child(dirname);
+        if (dirname == null || isDirnameOwnedByOther(repos, info.gid, dirname)) {
+            return null;
+        }
+        return storage.galleryDir(dirname, false);
     }
 
     public static StorageRef getGalleryDownloadDir(Storage storage, GalleryInfo info) {
         Repositories repos = CoreRepositories.get();
         String stored = repos == null ? null : repos.downloads().getDirname(info.gid);
         String dirname = usableName(stored, storage, info.gid);
+        if (dirname != null && isDirnameOwnedByOther(repos, info.gid, dirname)) {
+            return null;
+        }
         if (dirname == null) {
             dirname = sanitizeFilename(info.gid + "-" + EhUtils.getSuitableTitle(info), storage.galleryNameLimit());
+            if (isDirnameOwnedByOther(repos, info.gid, dirname)) {
+                return null;
+            }
+        }
+        StorageRef ref = storage.galleryDir(dirname, true);
+        if (ref == null) {
+            return null;
         }
         if (repos != null && !dirname.equals(stored)) repos.downloads().putDirname(info.gid, dirname);
-        StorageRef parent = storage.downloadDir();
-        storage.ensureDirectory(parent);
-        return parent.child(dirname);
+        return ref;
+    }
+
+    /** Case-insensitive check (for Windows NTFS) whether another gid already owns this leaf name. */
+    public static boolean isDirnameOwnedByOther(Repositories repos, long gid, String dirname) {
+        if (repos == null || dirname == null) return false;
+        Map<Long, String> all = repos.downloads().getDirnames();
+        if (all == null) return false;
+        for (Map.Entry<Long, String> entry : all.entrySet()) {
+            Long otherGid = entry.getKey();
+            String otherName = entry.getValue();
+            if (otherGid != null && otherGid != gid && otherName != null && otherName.equalsIgnoreCase(dirname)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -105,6 +132,9 @@ public final class SpiderDen {
     }
 
     public static StorageRef findImageFile(StorageRef dir, int index) {
+        if (dir == null) {
+            return null;
+        }
         for (String extension : SUPPORT_IMAGE_EXTENSIONS) {
             StorageRef file = dir.child(generateImageFilename(index, extension));
             if (file.exists() && file.isCompleteImage()) {
