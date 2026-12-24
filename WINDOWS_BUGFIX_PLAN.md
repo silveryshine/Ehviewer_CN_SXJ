@@ -28,11 +28,11 @@
 | 图片下载与 Spider 元数据已修复，保留回归 | 4 | M06、H02、M05、M03 |
 | 本地库与界面状态已修复，保留回归 | 3 | L05、B08、B09 |
 | 缩略图性能优化已修复，保留回归 | 1 | M01 |
-| 待修复或防御性加固 | 3 | L06、M10、F01 |
+| 资源管理与异常处理已修复，保留回归 | 3 | L06、M10、F01 |
 | 待确认规则 | 1 | L02 |
 | 暂不修改 | 1 | M11 |
 
-**执行顺序** 前八批已完成，下一步处理第 9 批资源管理与异常处理（L06、M10、F01）。M06 跨两批实施，统计时只算一个问题。
+**执行进度** 九批共 35 项已完成，L02 仍待确认规则，M11 暂不修改。M06 跨两批实施，统计时只算一个问题。
 
 | 批次 | 主题 | 问题编号 |
 |---|---|---|
@@ -674,7 +674,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`DesktopDownloads.kt` 在恢复任务失败时关闭新引擎，`SqliteCookieStore.kt` 在建表失败时关闭连接。
 
-- [ ] **验收 L06**　注入异常后可重新初始化，后台线程不累积，Windows 下数据库文件可重新打开和移动。
+- [x] **验收 L06**　注入异常后可重新初始化，后台线程不累积，Windows 下数据库文件可重新打开和移动。
 
 ### M10 · P3　阅读缓存维护任务被执行器拒绝后，后续容量校准和超额淘汰可能一直不再运行
 
@@ -686,7 +686,7 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **建议修复**　`ReadPageCache.kt` 在提交失败时复位运行标记并允许重试。
 
-- [ ] **验收 M10**　向 `ReadPageCacheTest` 注入首次拒绝、第二次接受的执行器，确认后续校准和淘汰可运行。
+- [x] **验收 M10**　向 `ReadPageCacheTest` 注入首次拒绝、第二次接受的执行器，确认后续校准和淘汰可运行。
 
 ### 可重复的异常路径
 
@@ -705,7 +705,16 @@ fun filterIdSurvivesReloadAndUpdate() {
 
 **删除边界**　清理与任务切换共用同步保护，删除前重新核对当前任务、待恢复事务及文件归属。遇到记录不可读、未确认的损坏记录、路径越界、链接重定向或文件身份不明时跳过。不得仅凭文件名、扩展名或修改时间清扫目录，也不得追删清单建立前来源不明的 ZIP。
 
-- [ ] **验收 F01**　覆盖 Windows 文件占用后解锁重试、发布前后两处进程中断、B 保存失败、重复清理和任务记录不可读。确认只删除已废弃的 A，保留当前任务、暂停任务、可续传的失败任务及用户文件，清理完成后移除对应清单项。
+- [x] **验收 F01**　覆盖 Windows 文件占用后解锁重试、发布前后两处进程中断、B 保存失败、重复清理和任务记录不可读。确认只删除已废弃的 A，保留当前任务、暂停任务、可续传的失败任务及用户文件，清理完成后移除对应清单项。
+
+### 第 9 批修复结果
+
+- **L06**　[InitializeResource.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/InitializeResource.kt) 负责初始化失败时关闭新建资源。恢复下载队列成功后才发布共享引擎，Cookie 建表及升级成功后才接管连接。关闭异常附加到原异常。已运行的共享引擎不受影响。
+- **M10**　提交维护任务失败时在调度锁内复位 `running` 和 `requested`，不改变上次扫描时间和容量统计。下次访问按原条件重新提交，避免执行器持续拒绝时循环重试。
+- **F01 发布顺序**　[ArchiveZipCleanup.kt](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveZipCleanup.kt) 在配置目录为每次替换单独创建 `archive-cleanup-<UUID>.pending`。只有已保存的 FAILED 任务 A 与被替换任务一致时才登记。记录包含 A、B 的画廊与任务编号，以及 A 的文件信息。发布 B 后将记录改为 `.ready`，即使 B 已结束也能重试。发布前中断且 A 仍是当前任务时撤销清理记录。发布后中断且仍为 `.pending` 时，必须读到匹配的 B 才能确认发布。
+- **F01 删除条件**　启动恢复后在后台重试，删除与任务切换共用锁。从编号重建受管路径，复核当前任务、未完成安装事务、隔离记录、目录重定向、文件属性及随机标记。Windows 使用 NTFS 备用数据流存储标记，不改动 ZIP 内容。占用导致删除失败时保留清单，下次启动重试。文件系统不支持标记、无法登记、身份不明或记录损坏时保留 ZIP，可能有残留。不会扫描删除历史无清单 ZIP，也不会因清理失败回滚已发布的 B。
+
+本批新增 12 项测试。全量重跑 Core 90 项、Desktop 219 项，共 309 项全部通过，无跳过。文件占用测试使用 Windows 真实句柄。发布中断测试在移动任务记录前后注入异常，再创建新的存储实例验证恢复，未实际强杀客户端。
 
 ## 未纳入修复的两项
 
@@ -746,6 +755,8 @@ fun filterIdSurvivesReloadAndUpdate() {
 .\gradlew.bat :desktop:test --tests "*DownloadDirectorySwitchTest" --tests "*PropertiesKeyValueStoreTest" --tests "*DesktopDataDirectoryMigrationTest" --configure-on-demand
 # M01 缩略图缓存、共享请求及组件重试
 .\gradlew.bat :desktop:test --tests "*Thumbnail*Test" --configure-on-demand
+# L06、M10、F01 初始化回滚、调度拒绝与归档清理
+.\gradlew.bat :desktop:test --tests "*ResourceInitializationTest" --tests "*ReadPageCacheTest" --tests "*ArchiveZipCleanupTest" --tests "*ArchiveTaskControllerTest" --configure-on-demand
 # 目录选择、阅读缓存及阅读会话回归
 .\gradlew.bat :desktop:test --tests "*DesktopDataDirectoriesTest" --tests "*ReadPageCacheTest" --tests "*ReaderSessionTest" --configure-on-demand
 ```
@@ -789,3 +800,6 @@ fun filterIdSurvivesReloadAndUpdate() {
 | B08 | 本轮工作区 | 旧请求覆盖新页面、订阅返回不重试或过早刷新 | `LatestRequestTest`、`WatchedControllerTest` 通过 | Swing 调度下模拟乱序返回、部分失败重试及并发编辑 |
 | B09 | 本轮工作区 | 未验证 Cookie 在保存和重启后被当作已登录 | `DesktopLoginTest` 通过 | 假凭证、数据库重开、退出后迟到响应、写盘失败回滚 |
 | M01 | 本轮工作区 | 内存及磁盘缓存无上限、共享请求被首个组件取消、失败持续转圈、写盘残留临时文件 | `ThumbnailCacheTest` 14 项、`ThumbnailDiskIndexTest` 2 项、`ThumbnailStateTest` 1 项通过 | Skia 位图、Compose 重组、OkHttp 模拟响应、Windows 文件占用及小预算淘汰，未实测长时间浏览的进程内存 |
+| L06 | 本轮工作区 | 恢复队列或初始化 Cookie 表失败时资源未释放 | `ResourceInitializationTest` 3 项通过 | 检查失败引擎退出、重试复用、SQLite 文件移动与重建、关闭异常保留 |
+| M10 | 本轮工作区 | 执行器拒绝提交后调度标志卡住 | `ReadPageCacheTest` 13 项通过，新增 1 项 | 假时钟触发校准，首次拒绝、再次提交后验证磁盘文件数量与容量 |
+| F01 | 本轮工作区 | 已替换的失败任务 ZIP 无清理重试记录 | `ArchiveZipCleanupTest` 8 项、`ArchiveTaskControllerTest` 19 项通过 | Windows 禁止共享删除、发布前后中断、事务暂缓、失败与暂停任务、不可读记录及同名替换 |

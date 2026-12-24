@@ -14,6 +14,7 @@ import java.util.UUID
 /** Recovery and the live download share one task file. Never use a path from JSON unchecked. */
 internal class ArchiveTaskStore(
     config: Path,
+    private val hasPendingInstall: () -> Boolean = { false },
     private val atomicReplace: (Path, Path) -> Unit = { temp, file ->
         Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
     },
@@ -28,6 +29,7 @@ internal class ArchiveTaskStore(
     private val root = config.toAbsolutePath().normalize()
     private val file = root.resolve("archive_task.json")
     private val tempDir = root.resolve("archive-tmp")
+    private val cleanup = ArchiveZipCleanup(root)
 
     fun zipPath(task: ArchiveTask): Path? {
         val zip = try {
@@ -39,7 +41,7 @@ internal class ArchiveTaskStore(
         if (task.gid > 0 && !zip.fileName.toString().startsWith("${task.gid}-")) return null
         if (Files.isSymbolicLink(tempDir) || Files.isSymbolicLink(zip) || Files.isDirectory(zip, NOFOLLOW_LINKS)) return null
         // Windows junctions can redirect the entire temp directory without being symbolic links.
-        if (Files.exists(tempDir) && tempDir.toRealPath().parent != root.toRealPath()) return null
+        if (Files.exists(tempDir) && tempDir.toRealPath() != root.toRealPath().resolve("archive-tmp")) return null
         return zip
     }
 
@@ -89,13 +91,58 @@ internal class ArchiveTaskStore(
         }
     }
 
+    private fun prepareCleanup(old: ArchiveTask, next: ArchiveTask): Path? {
+        if (old.status != ArchiveTaskStatus.FAILED || old.id == next.id) return null
+        val previous = zipPath(old) ?: return null
+        if (previous.fileName.toString() != "${old.gid}-${old.id}.zip" || !Files.isRegularFile(previous, NOFOLLOW_LINKS)) return null
+        if (zipPath(next)?.fileName.toString() != "${next.gid}-${next.id}.zip") return null
+        val saved = currentForCleanup() ?: return null
+        if (saved.status != ArchiveTaskStatus.FAILED || saved.id != old.id || saved.gid != old.gid || zipPath(saved) != previous) return null
+        return cleanup.prepare(previous, old, next)
+    }
+
+    // Never quarantine a record here. Unknown ownership must not look like an empty slot.
+    private fun currentForCleanup(): ArchiveTask? {
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return null
+        check(Files.isRegularFile(file, NOFOLLOW_LINKS))
+        return ArchiveTaskCodec.fromJson(Files.readString(file)).also {
+            check(it.id > 0 && it.gid > 0 && zipPath(it)?.fileName.toString() == "${it.gid}-${it.id}.zip")
+        }
+    }
+
+    private fun retryCleanup(intent: Path) = synchronized(lock) {
+        try {
+            if (root in changingDirectories || hasPendingInstall()) return
+            Files.newDirectoryStream(root, "archive_task.json.invalid-*").use { if (it.iterator().hasNext()) return }
+            cleanup.retry(intent, currentForCleanup(), ::zipPath)
+        } catch (e: Exception) {
+            log.warn("旧归档清理暂缓 $intent", e)
+        }
+    }
+
+    fun retryObsoleteZips() {
+        try {
+            cleanup.candidates().forEach(::retryCleanup)
+        } catch (e: Exception) {
+            log.warn("无法读取旧归档清理清单", e)
+        }
+    }
+
     fun save(task: ArchiveTask, replacing: ArchiveTask? = null): Result<Unit> = synchronized(lock) {
+        var intent: Path? = null
         try {
             check(root !in changingDirectories) { "正在切换目录，请稍后再下载归档" }
             Files.createDirectories(root)
             val temp = Files.createTempFile(root, "archive_task-", ".tmp")
             try {
                 Files.writeString(temp, ArchiveTaskCodec.toJson(task))
+                if (replacing != null) {
+                    try {
+                        intent = prepareCleanup(replacing, task)
+                    } catch (e: Exception) {
+                        log.warn("无法确认旧归档文件身份，保留旧文件", e)
+                    }
+                }
                 try {
                     atomicReplace(temp, file)
                 } catch (_: AtomicMoveNotSupportedException) {
@@ -109,12 +156,11 @@ internal class ArchiveTaskStore(
             return Result.failure(e)
         }
         // The previous ZIP stays resumable until the new record is safely published.
-        if (replacing != null) {
+        if (intent != null) {
             try {
-                val previous = zipPath(replacing)
-                if (previous != null && previous != zipPath(task)) Files.deleteIfExists(previous)
+                retryCleanup(cleanup.confirm(intent))
             } catch (e: Exception) {
-                log.warn("新任务已保存，旧归档临时文件清理失败 ${replacing.id}", e)
+                log.warn("新任务已保存，旧归档清理记录将在重启后核对", e)
             }
         }
         Result.success(Unit)

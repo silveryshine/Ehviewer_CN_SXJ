@@ -25,7 +25,10 @@ class SqliteCookieStore(file: Path) : CookieStore, Closeable {
     init {
         file.parent?.let { Files.createDirectories(it) }
         Class.forName("org.sqlite.JDBC")
-        connection = DriverManager.getConnection("jdbc:sqlite:$file")
+        connection = DriverManager.getConnection("jdbc:sqlite:$file").initializeResource(::createSchema)
+    }
+
+    private fun createSchema(connection: Connection) {
         connection.createStatement().use { statement ->
             statement.executeUpdate(
                 "CREATE TABLE IF NOT EXISTS cookies (" +

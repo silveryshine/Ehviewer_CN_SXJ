@@ -128,6 +128,22 @@ class ReadPageCacheTest {
         assertEquals(0L, cache.sizeBytes())
     }
 
+    @Test fun rejectedMaintenanceRetriesReconciliationAndEvictionOnNextAccess() {
+        var time = 0L
+        var submissions = 0
+        val disk = PageDiskCache({ tmp.root.toPath() }, limit = png.size * 2L, executor = {
+            if (++submissions == 1) throw java.util.concurrent.RejectedExecutionException()
+            it.run()
+        }, clock = { time })
+        assertEquals(0L, disk.sizeBytes())
+        repeat(3) { Files.write(tmp.newFile("$it.img").toPath(), png) }
+        time += TimeUnit.MINUTES.toNanos(30)
+        assertEquals(0L, disk.sizeBytes())
+        assertEquals(png.size.toLong(), disk.sizeBytes())
+        assertEquals(2, submissions)
+        assertEquals(1, tmp.root.listFiles()!!.size)
+    }
+
     @Test fun singleEvictionRechecksChangedFilesAndStopsAtLowWatermark() {
         val tasks = ArrayDeque<Runnable>()
         val dir = tmp.newFolder("12").toPath()

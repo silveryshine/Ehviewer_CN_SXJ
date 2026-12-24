@@ -266,21 +266,32 @@ internal open class PageDiskCache(
             }
             running = true
         }
-        executor.execute {
-            do {
-                try {
-                    if (due()) gate.write { if (due()) reconcile() }
-                    if (total.get() > limit) evict()
-                } catch (e: Exception) {
-                    log.warn("Cannot maintain reading cache", e)
-                }
-                val again = synchronized(maintenance) {
-                    running = requested
-                    requested = false
-                    running
-                }
-            } while (again)
+        try {
+            executor.execute(::maintain)
+        } catch (failure: RuntimeException) {
+            // No worker accepted this request. The next access rechecks both triggers.
+            synchronized(maintenance) {
+                running = false
+                requested = false
+            }
+            log.warn("Cannot schedule reading cache maintenance", failure)
         }
+    }
+
+    private fun maintain() {
+        do {
+            try {
+                if (due()) gate.write { if (due()) reconcile() }
+                if (total.get() > limit) evict()
+            } catch (e: Exception) {
+                log.warn("Cannot maintain reading cache", e)
+            }
+            val again = synchronized(maintenance) {
+                running = requested
+                requested = false
+                running
+            }
+        } while (again)
     }
 
     private fun evict() {

@@ -405,7 +405,10 @@ class MainViewModel {
         private set
 
     private var archiveDetail: GalleryDetail? = null
-    private val archiveStore = ArchiveTaskStore(DesktopBootstrap.get().configDirectory)
+    private val archiveStore = ArchiveTaskStore(
+        DesktopBootstrap.get().configDirectory,
+        hasPendingInstall = { DesktopBootstrap.get().repositories.pendingInstall() != null },
+    )
     private val archiveController = ArchiveTaskController(scope, archiveStore, ::runArchiveTask, ::updateArchiveTask)
     internal val archiveStorageIssue = archiveController.storageIssue
     var canStartArchiveDownload by mutableStateOf(false)
@@ -459,6 +462,7 @@ class MainViewModel {
 
     init {
         archiveTask = archiveController.restore()
+        scope.launch { archiveStore.retryObsoleteZips() }
         canStartArchiveDownload = archiveController.canStart
         scope.launch { loadTagDatabaseInternal(false) }
         scope.launch {

@@ -3,13 +3,17 @@ package com.hippo.ehviewer.desktop
 import com.hippo.ehviewer.desktop.archive.pageReplacement
 import com.hippo.ehviewer.desktop.platform.DesktopPlatform
 import com.hippo.ehviewer.desktop.platform.NioStorage
+import com.hippo.ehviewer.desktop.platform.initializeResource
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.OkHttpPageFetcher
 import com.hippo.ehviewer.spider.PageCacheReader
 import com.hippo.ehviewer.spider.PageFetcher
 
 /** One engine per running platform, shared across window recreations. */
-internal class DesktopDownloads(private val platform: DesktopPlatform) {
+internal class DesktopDownloads(
+    private val platform: DesktopPlatform,
+    private val resume: (DownloadEngine) -> Unit = DownloadEngine::resumePending,
+) {
     private var engine: DownloadEngine? = null
 
     @Synchronized
@@ -22,8 +26,7 @@ internal class DesktopDownloads(private val platform: DesktopPlatform) {
             3,
             cache,
             pageReplacement(platform.currentDownloadDirectory(), platform.repositories),
-        )
-        created.resumePending()
+        ).initializeResource(resume)
         engine = created
         return created
     }
