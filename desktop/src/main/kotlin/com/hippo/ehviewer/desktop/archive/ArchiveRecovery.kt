@@ -2,6 +2,8 @@ package com.hippo.ehviewer.desktop.archive
 
 import com.alibaba.fastjson.JSON
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.deleteDirectoryTreeNoFollow
+import com.hippo.ehviewer.desktop.platform.verifyChildDirectory
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -106,8 +108,17 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
         val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
         val id = UUID.fromString(name.removePrefix(prefix))
         require(work.isAbsolute && work.normalize() == work && name == "$prefix$id")
-        check(Files.isDirectory(entry.target, NOFOLLOW_LINKS)) { "画廊目录不可用：${entry.target}" }
-        check(!Files.isSymbolicLink(work))
+        val targetParent = entry.target.parent ?: throw IOException("画廊目录父路径无效：${entry.target}")
+        verifyChildDirectory(targetParent, entry.target, "画廊目录")
+        if (!Files.notExists(work, NOFOLLOW_LINKS)) {
+            verifyChildDirectory(entry.target, work, "归档工作目录")
+            if (!Files.notExists(entry.backup, NOFOLLOW_LINKS)) {
+                verifyChildDirectory(work, entry.backup, "归档备份目录")
+            }
+            if (!Files.notExists(entry.staged, NOFOLLOW_LINKS)) {
+                verifyChildDirectory(work, entry.staged, "归档暂存目录")
+            }
+        }
         when (entry.phase) {
             InstallPhase.BACKING_UP, InstallPhase.REPLACING, InstallPhase.RESTORING -> entry.restore(repos)
             InstallPhase.COMMITTED -> {
@@ -119,9 +130,7 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
             InstallPhase.EXTRACTING, InstallPhase.ROLLED_BACK -> Unit
         }
         if (!Files.notExists(work, NOFOLLOW_LINKS)) {
-            Files.walk(work).use { paths ->
-                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-            }
+            deleteDirectoryTreeNoFollow(work)
         }
         repos.finishInstall(work)
     } catch (e: Exception) {

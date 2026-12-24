@@ -50,6 +50,9 @@ import com.hippo.ehviewer.desktop.archive.installArchive
 import com.hippo.ehviewer.desktop.archive.verifyArchiveDirectory
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.deleteGalleryTreeSafely
+import com.hippo.ehviewer.desktop.platform.resolveGalleryDirectory
+import com.hippo.ehviewer.desktop.platform.validateGalleryLeafName
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.DownloadRateLimiter
 import com.hippo.ehviewer.spider.SpiderDen
@@ -282,6 +285,8 @@ internal data class ReaderUiState(
 )
 
 data class ArchiveUiState(
+    val requestId: Long = 0L,
+    val detail: GalleryDetail? = null,
     val loading: Boolean = false,
     val active: Boolean = false,
     val data: ArchiverData? = null,
@@ -398,13 +403,20 @@ class MainViewModel {
     var downloadQueueOrder by mutableStateOf<List<Long>>(emptyList())
         private set
 
-    var archiveUi by mutableStateOf<ArchiveUiState?>(null)
-        private set
+    private val archiveDialog = ArchiveDialogController(
+        scope = scope,
+        baseClient = { DesktopBootstrap.get().http().client() },
+        fetch = { httpClient, detail ->
+            val url = detail.archiveUrl ?: return@ArchiveDialogController null
+            EhEngine.getArchiver(null, httpClient, url, detail.gid, detail.token)
+        },
+        formatBytes = ::formatBytes,
+    )
+    val archiveUi: ArchiveUiState? get() = archiveDialog.state
 
     var archiveTask by mutableStateOf<ArchiveTask?>(null)
         private set
 
-    private var archiveDetail: GalleryDetail? = null
     private val archiveStore = ArchiveTaskStore(
         DesktopBootstrap.get().configDirectory,
         hasPendingInstall = { DesktopBootstrap.get().repositories.pendingInstall() != null },
@@ -417,15 +429,7 @@ class MainViewModel {
     private fun updateArchiveTask(task: ArchiveTask) {
         archiveTask = task
         canStartArchiveDownload = archiveController.canStart
-        val downloading = task.status == ArchiveTaskStatus.DOWNLOADING
-        archiveUi = archiveUi?.copy(
-            active = downloading || task.status == ArchiveTaskStatus.EXTRACTING,
-            progress = if (task.status == ArchiveTaskStatus.DONE) 1f else task.progress,
-            message = if (downloading && task.downloadedBytes > 0) {
-                "下载归档 ${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}"
-            } else task.message,
-            error = task.error,
-        )
+        archiveDialog.syncTask(task)
         if (task.status == ArchiveTaskStatus.DONE) refreshDownloads()
     }
 
@@ -1316,52 +1320,22 @@ class MainViewModel {
     }
 
     fun openArchiveDialog(detail: GalleryDetail) {
-        val url = detail.archiveUrl
-        if (url.isNullOrEmpty()) {
-            return
-        }
         if (archiveTask?.status == ArchiveTaskStatus.DONE ||
             archiveTask?.status == ArchiveTaskStatus.CANCELLED
         ) {
             archiveTask = null
         }
-        archiveDetail = detail
-        archiveUi = ArchiveUiState(loading = true)
-        scope.launch {
-            val data = withContext(Dispatchers.IO) {
-                runCatching {
-                    EhEngine.getArchiver(
-                        null,
-                        DesktopBootstrap.get().http().client(),
-                        url,
-                        detail.gid,
-                        detail.token,
-                    )
-                }.getOrNull()
-            }
-            withContext(Dispatchers.Swing) {
-                archiveUi = if (data != null) {
-                    ArchiveUiState(data = data)
-                } else {
-                    ArchiveUiState(error = "获取归档信息失败，请确认已登录")
-                }
-            }
-        }
+        archiveDialog.open(detail)
     }
 
     fun closeArchiveDialog() {
-        archiveUi = null
-        archiveDetail = null
+        archiveDialog.close()
     }
 
     fun startArchiveDownload(origin: Boolean) {
-        val detail = archiveDetail ?: return
-        val data = archiveUi?.data ?: return
-        val formUrl = (if (origin) data.originalUrl else data.resampleUrl)
-        if (formUrl.isNullOrEmpty()) {
-            archiveUi = archiveUi?.copy(error = "该档位不可用")
-            return
-        }
+        val submission = archiveDialog.resolveSubmission(origin) ?: return
+        val detail = submission.detail
+        val formUrl = submission.formUrl
         val tempDir = DesktopBootstrap.get().configDirectory.resolve("archive-tmp")
         val taskId = System.currentTimeMillis()
         val temp = tempDir.resolve("${detail.gid}-$taskId.zip")
@@ -1386,7 +1360,7 @@ class MainViewModel {
             message = "准备下载归档…",
         )
         if (!archiveController.start(task) && archiveStorageIssue.value == null) {
-            archiveUi = archiveUi?.copy(error = "请等待当前归档任务结束，或先取消已暂停的任务")
+            archiveDialog.showError("请等待当前归档任务结束，或先取消已暂停的任务")
         }
     }
 
@@ -1456,10 +1430,9 @@ class MainViewModel {
     private fun archiveTarget(task: ArchiveTask): java.nio.file.Path {
         val storage = DesktopBootstrap.get().storage()
         val dir = SpiderDen.getGalleryDownloadDir(storage, task.toGalleryDetail()) as NioStorageRef
-        val root = (storage.downloadDir() as NioStorageRef).path.toAbsolutePath().normalize()
-        val target = dir.path.toAbsolutePath().normalize()
-        require(target.parent == root && !Files.isSymbolicLink(target)) { "归档下载目录无效：$target" }
-        return target
+        val root = (storage.downloadDir() as NioStorageRef).path
+        val leaf = dir.path.fileName?.toString() ?: throw IllegalArgumentException("归档下载目录无效：${dir.path}")
+        return resolveGalleryDirectory(root, leaf, createIfMissing = true)
     }
 
     private suspend fun downloadArchiveTaskFile(
@@ -2542,26 +2515,16 @@ class MainViewModel {
     private fun deleteLibraryFiles(item: LibraryItem): Boolean {
         val platform = DesktopBootstrap.get()
         if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
-            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
-                ?: item.sourcePath?.let { platform.storage().downloadDir().child(it) }
-            if (dir == null || !dir.exists()) return true
-            return deleteStorageTree(dir)
+            val stored = platform.repositories.downloads().getDirname(item.gid)
+            val leaf = validateGalleryLeafName(stored) ?: validateGalleryLeafName(item.sourcePath)
+                ?: return stored == null && item.sourcePath == null
+            return deleteGalleryTreeSafely(platform.currentDownloadDirectory(), leaf)
         }
         val path = item.sourcePath ?: return true
         return runCatching {
             Files.deleteIfExists(java.nio.file.Paths.get(path))
             true
         }.getOrDefault(false)
-    }
-
-    private fun deleteStorageTree(ref: StorageRef): Boolean {
-        if (!ref.exists()) return true
-        if (ref.isDirectory()) {
-            ref.children()?.forEach { child ->
-                if (!deleteStorageTree(child)) return false
-            }
-        }
-        return ref.delete()
     }
 
     fun redownloadLibraryItem(item: LibraryItem) {
@@ -2574,7 +2537,7 @@ class MainViewModel {
     private fun hasLocalLibraryImages(item: LibraryItem): Boolean {
         val storage = DesktopBootstrap.get().storage()
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
-            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
+            ?: validateGalleryLeafName(item.sourcePath)?.let { storage.downloadDir().child(it) }
             ?: return false
         if (!dir.exists() || !dir.isDirectory()) return false
         val children = dir.children() ?: return false

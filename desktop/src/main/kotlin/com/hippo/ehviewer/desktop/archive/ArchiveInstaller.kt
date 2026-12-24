@@ -7,6 +7,8 @@ import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.desktop.platform.PageImages
 import com.hippo.ehviewer.desktop.isImageEntry
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.resolveGalleryDirectory
+import com.hippo.ehviewer.desktop.platform.verifyChildDirectory
 import java.util.UUID
 import org.jetbrains.skia.Image
 import org.slf4j.LoggerFactory
@@ -54,13 +56,9 @@ internal fun installArchive(
 
 internal fun pageReplacement(root: Path, repos: SqliteRepositories) =
     DownloadEngine.PageReplacement { info, directory, download, checkActive, guard ->
-        val target = (directory as NioStorageRef).path.toAbsolutePath().normalize()
-        require(target.parent == root.toAbsolutePath().normalize() && !Files.isSymbolicLink(target)) {
-            "重下目录无效：$target"
-        }
-        Files.createDirectories(target)
-        // Windows junctions can redirect writes even when isSymbolicLink returns false.
-        require(target.toRealPath() == root.toRealPath().resolve(target.fileName)) { "重下目录已重定向：$target" }
+        val raw = (directory as NioStorageRef).path
+        val leaf = raw.fileName?.toString() ?: throw IllegalArgumentException("重下目录无效：$raw")
+        val target = resolveGalleryDirectory(root, leaf, createIfMissing = true)
         installPages(target, repos, info.gid, true, checkActive::run, stage = { staged ->
             download.accept(NioStorageRef(staged))
             checkActive.run()
@@ -101,17 +99,22 @@ private fun installPages(
     commitGuard: (Runnable) -> Unit,
     commit: (Int) -> Unit,
 ): Int {
-    Files.createDirectories(target)
+    val normalizedTarget = target.toAbsolutePath().normalize()
+    Files.createDirectories(normalizedTarget)
+    verifyChildDirectory(normalizedTarget.parent, normalizedTarget, "画廊目录")
     val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
-    val work = target.toAbsolutePath().normalize().resolve(prefix + UUID.randomUUID())
+    val work = normalizedTarget.resolve(prefix + UUID.randomUUID())
     val entry = ArchiveJournal(work, taskId)
     repos.beginInstall(entry)
     val count: Int
     try {
         Files.createDirectory(work)
+        verifyChildDirectory(normalizedTarget, work, "归档工作目录")
         verifyArchiveDirectory(work)
         Files.createDirectory(entry.backup)
+        verifyChildDirectory(work, entry.backup, "归档备份目录")
         Files.createDirectory(entry.staged)
+        verifyChildDirectory(work, entry.staged, "归档暂存目录")
         val pages = stage(entry.staged)
         count = pages.size
         val old = Files.list(target).use { stream ->

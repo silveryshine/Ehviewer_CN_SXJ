@@ -11,6 +11,7 @@ import com.hippo.ehviewer.dao.HistoryInfo
 import com.hippo.ehviewer.dao.LocalFavoriteInfo
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.spider.SpiderDen
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -160,7 +161,10 @@ class AndroidDbImporter @JvmOverloads constructor(
             rs.getLong("GID") to rs.getString("DIRNAME")
         }
         for ((gid, dirname) in rows) {
-            if (dirname == null) continue
+            if (!SpiderDen.isValidDirectoryName(dirname)) {
+                result.skipped++
+                continue
+            }
             if (policy == ConflictPolicy.DESKTOP_WINS && repositories.downloads().getDirname(gid) != null) {
                 result.skipped++
                 continue

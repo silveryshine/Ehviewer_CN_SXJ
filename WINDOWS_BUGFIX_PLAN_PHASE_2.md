@@ -63,7 +63,7 @@
 
 **建议处理**　在导入和运行时统一校验下载目录叶名，拒绝空名、点段、分隔符、盘符、设备名、非法尾缀和控制字符。拒绝根本身、别名冲突及任何重定向，不能把非法名悄悄改成另一个已有目录。对下载来源的读写、扫描和删除逐层核实归属，递归不跟随链接或重解析点。独立本地 ZIP、7z 保留单文件语义。
 
-- [ ] **验收 W2-01**　用隔离临时目录覆盖旧库与新导入、合法中文旧名、顶层及嵌套链接，根目录和外侧哨兵文件均不变，拒绝原因可见。
+- [x] **验收 W2-01**　用隔离临时目录覆盖旧库与新导入、合法中文旧名、顶层及嵌套链接，根目录和外侧哨兵文件均不变，拒绝原因可见。
 
 ### W2-02 · P0　关闭归档弹窗后旧响应可重开弹窗，或把 A 的表单交给 B 下载
 
@@ -73,7 +73,7 @@
 
 **建议处理**　用同一不可变对象绑定请求代次、gid、token、表单和详情。关闭、换画廊或重开同一画廊均使旧请求失效，取消底层调用，提交前再次核对。
 
-- [ ] **验收 W2-02**　让 B 先成功，再交付 A 的成功和失败，覆盖页数相同、关闭后返回及同 gid 重开，断言实际提交的 URL、gid 和目标一致，过期请求不触发 POST。
+- [x] **验收 W2-02**　让 B 先成功，再交付 A 的成功和失败，覆盖页数相同、关闭后返回及同 gid 重开，断言实际提交的 URL、gid 和目标一致，过期请求不触发 POST。
 
 ### W2-03 · P0　归档安装目标的 Windows 目录联接检查弱于安全重下
 
@@ -83,7 +83,7 @@
 
 **建议处理**　复用 W2-01 的目录校验，在探针、安装和恢复的写入前核对真实目标，保护 old、new 和工作目录。恢复须考虑旧事务记录与配置根变动，无法证明归属时保留事务并提示处理。
 
-- [ ] **验收 W2-03**　在隔离目录创建 Windows junction，分别在启动前及替换中断后改变指向，外侧受管同名图片不变，恢复原路径后可重试。
+- [x] **验收 W2-03**　在隔离目录创建 Windows junction，分别在启动前及替换中断后改变指向，外侧受管同名图片不变，恢复原路径后可重试。
 
 <a id="batch-2"></a>
 
@@ -658,4 +658,6 @@ git diff --check
 
 | 编号 | 修复提交 | 修复前证据 | 验收测试与结果 | Windows 实测、剩余风险或决定 |
 |---|---|---|---|---|
-| 待填写 | — | — | — | — |
+| W2-01 | 工作区待提交 | 导入与删除未校验叶名及 Junction | `DownloadDirectoryGuardTest`（叶名校验、导入跳过、Windows Junction 顶层/嵌套删除）通过；`:core:test` + `:desktop:test` 全绿 | Windows 实机 `mklink /J` 验证通过；合法中文旧名与旧同 gid 尾点名兼容保留 |
+| W2-02 | 工作区待提交 | `archiveDetail` 与 `archiveUi` 分离且无请求代次 | `ArchiveDialogControllerTest`（关闭后迟到响应、A/B 乱序不串表单）通过；`:core:test` + `:desktop:test` 全绿 | `ArchiveDialogController` 统一绑定 `requestId`/`detail`/`data` 并取消底层 `ReaderHttpCalls` |
+| W2-03 | 工作区待提交 | `archiveTarget` 与 `recoverArchiveInstall` 缺少 `toRealPath` 校验 | `DownloadDirectoryGuardTest.windowsJunctionIsRejectedByResolveDeleteAndRecovery` 通过；`:core:test` + `:desktop:test` 全绿 | Windows 实机 `mklink /J` 验证：替换前及中断后均拒绝并保留事务，恢复真目录后重试通过 |

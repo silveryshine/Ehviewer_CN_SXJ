@@ -55,15 +55,31 @@ public final class SpiderDen {
         return parent.child(dirname);
     }
 
-    // The old generator stored its name before Windows had accepted the path.
+    /**
+     * Validate a single gallery directory leaf name.
+     * Rejects empty names, dot segments, path separators, drive/ADS colons,
+     * control/illegal Windows characters, trailing dots/spaces, device names and >255 chars.
+     */
+    public static boolean isValidDirectoryName(String name) {
+        if (name == null || name.isBlank()) return false;
+        if (name.equals(".") || name.equals("..")) return false;
+        if (name.length() > 255) return false;
+        if (name.endsWith(".") || name.endsWith(" ")) return false;
+        if (INVALID_FILENAME.matcher(name).find()) return false;
+        if (DEVICE_NAME.matcher(name).find()) return false;
+        return true;
+    }
+
     // Keep legal legacy names even when they exceed today's conservative budget.
+    // Repair only legacy same-gid names with control chars/trailing dots; reject traversal or drive paths.
     private static String usableName(String name, Storage storage, long gid) {
-        if (name != null && name.startsWith(gid + "-") && !name.contains("/") && !name.contains("\\")
-                && (name.length() > 255 || name.endsWith(".") || name.endsWith(" ")
-                || INVALID_FILENAME.matcher(name).find())) {
-            return sanitizeFilename(name, storage.galleryNameLimit());
+        if (name == null) return null;
+        if (isValidDirectoryName(name)) return name;
+        if (name.startsWith(gid + "-") && !name.contains("/") && !name.contains("\\") && !name.contains(":")) {
+            String repaired = sanitizeFilename(name, storage.galleryNameLimit());
+            if (isValidDirectoryName(repaired)) return repaired;
         }
-        return name;
+        return null;
     }
 
     synchronized void stageIn(StorageRef directory) {
