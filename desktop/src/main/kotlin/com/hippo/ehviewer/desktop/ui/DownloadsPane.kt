@@ -145,6 +145,9 @@ fun DownloadsPane(viewModel: MainViewModel) {
         )
         Spacer(Modifier.height(8.dp))
 
+        viewModel.downloadActionError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+        }
         val issue = viewModel.archiveStorageIssue.collectAsState().value
         ArchiveStorageNotice(issue, viewModel::retryArchiveStorage, Modifier.padding(horizontal = 16.dp))
         viewModel.archiveTask.takeUnless { issue?.retry == ArchiveRetry.CLEANUP }

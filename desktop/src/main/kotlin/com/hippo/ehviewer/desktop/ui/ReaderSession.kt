@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.swing.Swing
@@ -52,6 +53,22 @@ internal class ReaderSession(
         // Archive reads may still be in progress when the view disappears.
         job.invokeOnCompletion { archive?.close() }
     }
+
+    /** All preparation, including online metadata and progress, shares one failure boundary. */
+    fun prepare(onFailure: (Exception) -> Unit, block: suspend CoroutineScope.() -> Unit): Job =
+        scope.launch(Dispatchers.IO) {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                try {
+                    withContext(Dispatchers.Swing) { onFailure(error) }
+                } finally {
+                    close()
+                }
+            }
+        }
 
     // Cache and inFlight are confined to Swing. A cancelled waiter does not own the shared load.
     suspend fun page(index: Int, load: suspend () -> DecodeResult): DecodeResult = withContext(Dispatchers.Swing) {

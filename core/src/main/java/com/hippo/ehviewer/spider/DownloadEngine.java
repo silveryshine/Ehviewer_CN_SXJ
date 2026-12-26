@@ -125,33 +125,35 @@ public final class DownloadEngine implements AutoCloseable {
     // (including a cancelled/deleted attempt) before it starts staging this task.
     public synchronized DownloadInfo redownload(GalleryInfo info, String label, boolean originImage) {
         if (mReplacement == null) throw new IllegalStateException("No page installer");
-        pause(info.gid);
         return enqueue(info, label, originImage, true);
     }
 
     private DownloadInfo enqueue(GalleryInfo info, String label, boolean originImage, boolean replace) {
         if (!mRunning) throw new IllegalStateException("Download engine is closed");
         Task existing = mTasks.get(info.gid);
-        if (existing != null && (existing.info.state == DownloadInfo.STATE_DOWNLOAD
+        if (!replace && existing != null && (existing.info.state == DownloadInfo.STATE_DOWNLOAD
                 || existing.info.state == DownloadInfo.STATE_WAIT)) {
             return existing.info;
         }
+        LibraryItem local = mRepositories.library() == null ? null : mRepositories.library().get(info.gid);
+        if (local == null && info instanceof LibraryItem item) local = item;
+        boolean downloaded = local != null && LibraryItem.SOURCE_DOWNLOAD.equals(local.sourceType);
+        String fallback = downloaded ? (local.downloadDirname != null ? local.downloadDirname : local.sourcePath) : null;
+        String name = mRepositories.downloads().resolveDirname(info.gid, fallback);
+        if (name != null && mRepositories.downloads().getDirname(info.gid) == null) {
+            mRepositories.downloads().putDirname(info.gid, name);
+        }
+        // Reject a conflicting mapping before cancelling an active attempt.
+        if (replace) pause(info.gid);
         DownloadInfo download = mRepositories.downloads().get(info.gid);
         if (download == null) {
             download = new DownloadInfo(info.gid);
         }
         copyInfo(info, download);
         download.label = label;
-        LibraryItem local = mRepositories.library() == null ? null : mRepositories.library().get(info.gid);
-        if (local == null && info instanceof LibraryItem item) local = item;
-        if (local != null && LibraryItem.SOURCE_DOWNLOAD.equals(local.sourceType)) {
+        if (downloaded) {
             download.imageMode = local.imageMode;
             if (download.pages <= 0) download.pages = local.pages;
-            String name = local.downloadDirname != null ? local.downloadDirname : local.sourcePath;
-            name = mRepositories.downloads().resolveDirname(info.gid, name);
-            if (name != null && mRepositories.downloads().getDirname(info.gid) == null) {
-                mRepositories.downloads().putDirname(info.gid, name);
-            }
         }
         download.total = download.pages > 0 ? download.pages : download.total;
         download.replacePages = replace;

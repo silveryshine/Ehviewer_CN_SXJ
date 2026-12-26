@@ -4,8 +4,24 @@ import com.alibaba.fastjson.JSON
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.spider.SpiderDen
 import java.sql.Connection
+import org.slf4j.LoggerFactory
 
 internal class GalleryDirectoryException(message: String) : IllegalStateException(message)
+
+/** A malformed row must not take down schema upgrades or hide healthy galleries. */
+internal fun decodeLibraryRow(gid: Long, data: String?): LibraryItem? {
+    val item = try {
+        JSON.parseObject(data, LibraryItem::class.java)
+    } catch (error: RuntimeException) {
+        LoggerFactory.getLogger(GalleryOwners::class.java).warn("本地库记录解析失败 gid={}", gid, error)
+        return null
+    }
+    if (item == null || item.gid != gid) {
+        LoggerFactory.getLogger(GalleryOwners::class.java).warn("本地库记录为空或编号不符 gid={}", gid)
+        return null
+    }
+    return item
+}
 
 /** Only called under the repository lock. Existing duplicate owners must remain readable for repair. */
 internal class GalleryOwners(private val db: Connection) {
@@ -40,13 +56,15 @@ internal class GalleryOwners(private val db: Connection) {
                     }
                 }
             }
-            if (missing("library", "dir_key")) {
-                st.execute("ALTER TABLE library ADD COLUMN dir_key TEXT")
-                st.execute("ALTER TABLE library ADD COLUMN source_key TEXT")
+            val addDir = missing("library", "dir_key")
+            val addSource = missing("library", "source_key")
+            if (addDir || addSource) {
+                if (addDir) st.execute("ALTER TABLE library ADD COLUMN dir_key TEXT")
+                if (addSource) st.execute("ALTER TABLE library ADD COLUMN source_key TEXT")
                 db.prepareStatement("UPDATE library SET dir_key=?,source_key=? WHERE gid=?").use { update ->
                     st.executeQuery("SELECT gid,data FROM library").use { rows ->
                         while (rows.next()) {
-                            val names = keys(JSON.parseObject(rows.getString(2), LibraryItem::class.java))
+                            val names = decodeLibraryRow(rows.getLong(1), rows.getString(2))?.let(::keys).orEmpty()
                             update.setString(1, names.getOrNull(0)?.let(::key))
                             update.setString(2, names.getOrNull(1)?.let(::key))
                             update.setLong(3, rows.getLong(1))

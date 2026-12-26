@@ -14,6 +14,9 @@ import com.hippo.ehviewer.desktop.platform.NioStorage
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import com.hippo.ehviewer.desktop.ui.isCurrentOrigin
+import com.hippo.ehviewer.desktop.ui.ReaderSession
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import com.hippo.ehviewer.desktop.ui.modeText
 import com.hippo.ehviewer.desktop.ui.sourceLabel
 import com.hippo.ehviewer.spider.*
@@ -471,6 +474,85 @@ class RedownloadTest {
             verify(IMAGE_MODE_ORIGIN, old)
         }
         assertNull(repos.pendingInstall())
+    }
+
+    @Test fun onlinePreparationReportsNewGalleryRedirectOnSwingAndClosesSession() {
+        val detail = com.hippo.ehviewer.client.data.GalleryDetail().apply {
+            gid = 123
+            token = item.token
+            title = "unmapped"
+            pages = 2
+        }
+        val storage = NioStorage(root)
+        val outside = Files.createDirectory(root.resolve("outside"))
+        com.hippo.ehviewer.desktop.platform.withDirectoryLink(root.resolve("123-unmapped"), outside) {
+            runBlocking {
+                val session = ReaderSession(this, detail.gid, false, SpiderQueen(storage, detail, fetcher, 1))
+                var failure: Exception? = null
+                var onSwing = false
+                try {
+                    session.prepare(onFailure = { error ->
+                        failure = error
+                        onSwing = javax.swing.SwingUtilities.isEventDispatchThread()
+                    }) {
+                        assertNull(SpiderDen.getExistingGalleryDownloadDir(storage, detail))
+                        session.queen!!.setDetail(detail)
+                    }.join()
+                    assertTrue(onSwing)
+                    assertTrue(failure is IllegalStateException)
+                    assertFalse(session.scope.isActive)
+                    assertNull(repos.downloads().getDirname(detail.gid))
+                    assertTrue(Files.list(outside).use { it.findAny().isEmpty })
+                } finally { session.close() }
+            }
+        }
+    }
+
+    @Test fun rejectedRedownloadLeavesCurrentAttemptRunning() {
+        Files.delete(page(1))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        fetch = {
+            started.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            fresh
+        }
+        engine.enqueue(item, null, false)
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            java.sql.DriverManager.getConnection("jdbc:sqlite:$db").use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute("UPDATE download_dirname SET dirname='..' WHERE gid=42")
+                    try {
+                        assertThrows(IllegalStateException::class.java) {
+                            engine.redownload(repos.downloads().get(42), null, true)
+                        }
+                        assertEquals(STATE_DOWNLOAD, repos.downloads().get(42).state)
+                    } finally { st.execute("UPDATE download_dirname SET dirname='gallery' WHERE gid=42") }
+                }
+            }
+        } finally { release.countDown() }
+        awaitState(STATE_FINISH)
+    }
+
+    @Test fun metadataGuardFailureCanBeRetried() {
+        val detail = com.hippo.ehviewer.client.data.GalleryDetail().apply {
+            gid = item.gid
+            token = item.token
+            pages = item.pages
+        }
+        val metadata = target.resolve(".ehviewer")
+        SpiderQueen(NioStorage(root), item, fetcher, 1).use { queen ->
+            queen.setDetail(detail)
+            Files.delete(metadata)
+            val outside = Files.createDirectory(root.resolve("outside"))
+            com.hippo.ehviewer.desktop.platform.withDirectoryLink(metadata, outside) {
+                queen.setDetail(detail)
+                assertTrue(Files.list(outside).use { it.findAny().isEmpty })
+            }
+            queen.setDetail(detail)
+            assertTrue(Files.isRegularFile(metadata))
+        }
     }
 
     @Test fun redirectedDownloadAndOutsideReplacementFailBeforeWriting() {

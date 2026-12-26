@@ -549,7 +549,9 @@ public final class SpiderQueen implements AutoCloseable {
                 mSpiderInfo.writeNewSpiderInfoToLocal(mSpiderDen, mUpdatedPages);
                 mUpdatedPages.clear();
                 mMetadataDirty = false;
-            } catch (IOException e) {
+            } catch (IOException | IllegalStateException | SecurityException e) {
+                // Metadata is optional. Keep dirty tokens for the next save, without
+                // dropping a worker or retrying an already published image.
                 Logs.w(TAG, "Failed to save .ehviewer for gallery " + mGalleryInfo.gid, e);
             }
         }

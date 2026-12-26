@@ -10,6 +10,7 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.function.BooleanSupplier
 
 class NioStorageRef(private val raw: Path, private val guard: (() -> Unit)? = null) : StorageRef {
@@ -19,6 +20,53 @@ class NioStorageRef(private val raw: Path, private val guard: (() -> Unit)? = nu
     }
 
     internal fun deleteGallery() = deleteCheckedTree(path, checkNotNull(guard))
+
+    // Only expose guarded references or immutable results outside this class.
+    private fun <T> inspectFiles(
+        missing: T,
+        inspect: (Path, List<Pair<Path, BasicFileAttributes>>) -> T,
+    ): T {
+        val dir = path
+        if (Files.notExists(dir, NOFOLLOW_LINKS)) return missing
+        val real = dir.toRealPath()
+        val files = Files.list(dir).use { stream ->
+            stream.sorted().iterator().asSequence().mapNotNull { file ->
+                val attrs = checkChild(dir, file, null, real)
+                if (attrs.isDirectory) null else file to attrs
+            }.toList()
+        }
+        val result = inspect(real, files)
+        guard?.invoke()
+        return result
+    }
+
+    internal fun regularFiles(): List<StorageRef> = inspectFiles(emptyList()) { _, files ->
+        files.map { (file, _) -> child(file.fileName.toString()) }
+    }
+
+    internal fun scanImages(
+        pageIndex: (String) -> Int?,
+        verifyImages: Boolean,
+        reuse: (String) -> Set<Int>?,
+    ): Pair<String, Set<Int>> = inspectFiles("missing|$raw" to emptySet()) { real, files ->
+        val pages = ArrayList<Pair<Path, Int>>()
+        val fingerprint = buildString {
+            append("dir|").append(real).append('|')
+            for ((file, attrs) in files) {
+                val name = file.fileName.toString()
+                append(name).append(':').append(attrs.size()).append(':')
+                    .append(attrs.lastModifiedTime().toMillis()).append(';')
+                pageIndex(name)?.let { pages.add(file to it) }
+            }
+        }
+        val selected = if (!verifyImages) pages.mapTo(HashSet()) { it.second }
+        else reuse(fingerprint) ?: pages.mapNotNullTo(HashSet()) { (file, index) ->
+            // The directory or an entry could have changed since enumeration.
+            checkChild(raw, file, false, real)
+            index.takeIf { PageImages.complete(file) }
+        }
+        fingerprint to selected
+    }
 
     override fun name(): String = raw.fileName?.toString() ?: raw.toString()
 
@@ -39,7 +87,7 @@ class NioStorageRef(private val raw: Path, private val guard: (() -> Unit)? = nu
         return NioStorageRef(child) {
             guard.invoke()
             if (!Files.notExists(child, NOFOLLOW_LINKS)) {
-                checkChild(raw, child, Files.isDirectory(child, NOFOLLOW_LINKS))
+                checkChild(raw, child, null)
             }
         }
     }

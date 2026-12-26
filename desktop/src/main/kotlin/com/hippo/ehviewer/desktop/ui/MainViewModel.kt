@@ -228,6 +228,7 @@ private data class LibraryLoadResult(
     val labels: List<String>,
     val targets: Int,
     val cachedMissing: Set<Long>,
+    val damaged: List<Long>,
 )
 
 private data class LibraryLocalScan(
@@ -275,6 +276,7 @@ internal data class ReaderUiState(
     val bitmap: ImageBitmap? = null,
     val loading: Boolean = false,
     val error: String? = null,
+    val retryOpen: (() -> Unit)? = null,
     val mode: ReaderMode = ReaderMode.SINGLE,
     val direction: ReaderDirection = ReaderDirection.LTR,
     val fitMode: ReaderFitMode = ReaderFitMode.FIT,
@@ -371,6 +373,9 @@ class MainViewModel {
         private set
 
     var labelPickerRequest by mutableStateOf<LabelPickerRequest?>(null)
+        private set
+
+    var downloadActionError by mutableStateOf<String?>(null)
         private set
 
     var downloadLabelMessage by mutableStateOf<String?>(null)
@@ -1716,6 +1721,10 @@ class MainViewModel {
     fun openReader(info: GalleryInfo, detail: GalleryDetail? = null) {
         val backRoute = route
         route = Route.Reader(info, backRoute)
+        startReader(info, detail)
+    }
+
+    private fun startReader(info: GalleryInfo, detail: GalleryDetail?) {
         resetReader()
         val platform = DesktopBootstrap.get()
         val origin = CoreSettings.getDownloadOriginImage()
@@ -1745,20 +1754,17 @@ class MainViewModel {
                 ReaderDirection.LTR
             },
         )
-        session.scope.launch(Dispatchers.IO) {
-            val localPages = try {
-                loadReaderPages(info)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                withContext(Dispatchers.Swing) {
-                    if (readerState?.session === session) {
-                        readerState = ReaderUiState(session = session, info = info, pages = emptyList(),
-                            error = "无法读取画廊目录：${e.message}")
-                    }
-                }
-                return@launch
+        session.prepare(onFailure = { error ->
+            logger.warn("打开画廊失败 gid={}", info.gid, error)
+            val current = readerState
+            if (current?.session === session) {
+                readerState = current.copy(
+                    loading = false, error = "打开画廊失败：${error.message ?: error.javaClass.simpleName}",
+                    retryOpen = { startReader(info, detail) },
+                )
             }
+        }) {
+            val localPages = loadReaderPages(info)
             ensureActive()
             val localByIndex = localPages.associateBy { it.index }
             val total = if (info.pages > 0) {
@@ -1768,18 +1774,7 @@ class MainViewModel {
             } else {
                 0
             }
-            if (total <= 0) {
-                withContext(Dispatchers.Swing) {
-                    if (readerState?.session !== session) return@withContext
-                    readerState = ReaderUiState(
-                        session = session,
-                        info = info,
-                        pages = emptyList(),
-                        error = "没有本地图片，且不知道总页数，无法在线阅读",
-                    )
-                }
-                return@launch
-            }
+            check(total > 0) { "没有本地图片，且不知道总页数，无法在线阅读" }
             val pages = (0 until total).map { index -> ReaderPage(index, localByIndex[index]?.file) }
             val online = pages.any { it.file == null }
             if (online && detail != null) session.queen?.setDetail(detail)
@@ -1870,19 +1865,12 @@ class MainViewModel {
 
     private fun readReaderProgress(info: GalleryInfo, total: Int): Int {
         val platform = DesktopBootstrap.get()
-        try {
-            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
-            if (dir != null) {
-                val file = dir.child(SpiderInfo.SPIDER_INFO_FILENAME)
-                if (file.exists()) {
-                    val header = SpiderInfo.readHeader(file)
-                    if (header != null && header.startPage in 1 until total) {
-                        return header.startPage
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // fall back to settings
+        val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
+        if (dir != null) {
+            // readHeader already handles absent or unreadable metadata. Directory
+            // violations must reach the same failure boundary as page enumeration.
+            val header = SpiderInfo.readHeader(dir.child(SpiderInfo.SPIDER_INFO_FILENAME))
+            if (header != null && header.startPage in 1 until total) return header.startPage
         }
         return platform.settings().getInt(progressKey(info.gid), 0)
     }
@@ -1967,6 +1955,7 @@ class MainViewModel {
 
     fun retryReaderPage(index: Int) {
         val state = readerState ?: return
+        state.retryOpen?.let { return it() }
         if (index !in state.pages.indices) return
         state.session.cache.remove(index)
         readerPageBitmaps.remove(index)
@@ -2039,10 +2028,9 @@ class MainViewModel {
     private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {
         val platform = DesktopBootstrap.get()
         val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return emptyList()
-        val children = dir.children() ?: return emptyList()
+        val children = (dir as NioStorageRef).regularFiles()
         val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
         return children
-            .filter { !it.isDirectory() }
             .filter { it.name().substringAfterLast('.', "").lowercase() in extensions }
             .mapNotNull { file ->
                 val match = PAGE_FILE_PATTERN.find(file.name()) ?: return@mapNotNull null
@@ -2154,7 +2142,7 @@ class MainViewModel {
         libraryState = libraryState.copy(loading = true, error = null, fileScanProgress = null)
         libraryRequest.start({
             repos.syncFinishedDownloadsToLibrary { gid -> platform.settings().getInt(progressKey(gid), 0) }
-            val items = repos.library().getAll()
+            val (items, damaged) = repos.librarySnapshot()
             val tags = repos.tagCache().getAll().associate { it.gid to it.toTagList() }
             val labels = repos.downloads().getLabels().mapNotNull { it.label }
             val targets = items.count { it.sourceType == LibraryItem.SOURCE_DOWNLOAD }
@@ -2162,7 +2150,7 @@ class MainViewModel {
                 .filter { it.sourceType == LibraryItem.SOURCE_DOWNLOAD && libraryScanCache[it.gid]?.needsCompletion == true }
                 .map { it.gid }
                 .toSet()
-            LibraryLoadResult(items, tags, labels, targets, cachedMissing)
+            LibraryLoadResult(items, tags, labels, targets, cachedMissing, damaged)
         }) { result ->
             result.onSuccess { loaded ->
                 val generation = libraryRequest.generation
@@ -2174,7 +2162,9 @@ class MainViewModel {
                     loading = false,
                     items = loaded.items,
                     tags = loaded.tags,
-                    error = null,
+                    error = loaded.damaged.takeIf { it.isNotEmpty() }?.let { ids ->
+                        "已跳过 ${ids.size} 条损坏的本地库记录，原数据已保留。gid ${ids.joinToString(limit = 5)}"
+                    },
                     missingLocalIds = loaded.cachedMissing,
                     fileScanProgress = if (loaded.targets > 0) FileScanProgress(0, loaded.targets) else null,
                 )
@@ -2318,30 +2308,11 @@ class MainViewModel {
         val knownPages = maxOf(item.pages, downloadInfo?.pages ?: 0).coerceAtLeast(0)
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
         val cached = libraryScanCache[item.gid]
-        val children: List<StorageRef>
-        val fingerprint = StringBuilder()
-        if (dir == null || !dir.exists() || !dir.isDirectory()) {
-            children = emptyList()
-            fingerprint.append("missing|").append(item.sourcePath.orEmpty()).append('|').append(knownPages)
-        } else {
-            children = LibraryLocalFiles.downloadFiles(dir)
-            fingerprint.append("dir|").append((dir as? NioStorageRef)?.path ?: item.sourcePath)
-                .append('|').append(knownPages).append('|')
-            for (child in children) {
-                val attrs = (child as? NioStorageRef)?.let {
-                    runCatching { Files.readAttributes(it.path, java.nio.file.attribute.BasicFileAttributes::class.java) }
-                        .getOrNull()
-                }
-                fingerprint.append(child.name()).append(':').append(attrs?.size() ?: child.size())
-                    .append(':').append(attrs?.lastModifiedTime()?.toMillis()).append(';')
-            }
-        }
-        val fp = fingerprint.toString()
-        // Explicit repair always rechecks the files, even if timestamps have not changed.
-        val presentPages = if (reuseVerifiedPages && cached?.fingerprint == fp && !cached.needsCompletion) {
-            cached.presentPages
-        } else {
-            LibraryLocalFiles.completePages(children)
+        val (fp, presentPages) = LibraryLocalFiles.scan(dir) { fingerprint ->
+            // An explicit repair always reads page headers and tails.
+            cached?.takeIf {
+                reuseVerifiedPages && it.knownPages == knownPages && it.fingerprint == fingerprint && !it.needsCompletion
+            }?.presentPages
         }
         val missingPages = LibraryLocalFiles.missingPages(knownPages, presentPages)
         val needsCompletion = LibraryLocalFiles.needsCompletion(
@@ -2359,7 +2330,7 @@ class MainViewModel {
             mode = cached.resolvedImageMode
         }
         if (mode == null && item.sourceType == LibraryItem.SOURCE_DOWNLOAD && presentPages.isNotEmpty()) {
-            val resolution = runCatching { probeResolution(item) }.getOrNull()
+            val resolution = probeResolution(item, presentPages.minOrNull() ?: 0)
             val width = resolution?.substringBefore('×')?.toIntOrNull()
             mode = when {
                 width == null -> null
@@ -2582,9 +2553,8 @@ class MainViewModel {
         val storage = DesktopBootstrap.get().storage()
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
             ?: return false
-        if (!dir.exists() || !dir.isDirectory()) return false
-        val children = LibraryLocalFiles.downloadFiles(dir)
-        return LibraryLocalFiles.pageNumbers(children.map { it.name() })
+        val (_, pages) = LibraryLocalFiles.scan(dir, verifyImages = false)
+        return pages
             .any { item.pages <= 0 || it < item.pages }
     }
 
@@ -2598,6 +2568,7 @@ class MainViewModel {
 
     private fun launchDirectoryAction(library: Boolean, action: suspend () -> Unit) {
         scope.launch(Dispatchers.Swing) {
+            if (!library) downloadActionError = null
             try {
                 action()
             } catch (e: CancellationException) {
@@ -2606,7 +2577,11 @@ class MainViewModel {
                 logger.warn("画廊操作失败", e)
                 val message = "画廊操作失败：${e.message}"
                 if (library) libraryState = libraryState.copy(message = message)
-                else downloadLabelMessage = message
+                else {
+                    downloadActionError = message
+                    downloadLabelMessage = message
+                }
+                refreshDownloads()
             }
         }
     }
@@ -3073,7 +3048,7 @@ class MainViewModel {
     }
 
     fun redownload(info: DownloadInfo, origin: Boolean) {
-        scope.launch {
+        launchDirectoryAction(library = false) {
             withContext(Dispatchers.IO) {
                 engine().redownload(info, info.label, origin)
             }
@@ -3111,11 +3086,11 @@ class MainViewModel {
             result
         }
 
-    private fun probeResolution(info: GalleryInfo): String? {
+    private fun probeResolution(info: GalleryInfo, firstPage: Int = 0): String? {
         return try {
             val platform = DesktopBootstrap.get()
             val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return null
-            val file = SpiderDen.findImageFile(dir, 0) ?: findFirstImage(dir) ?: return null
+            val file = SpiderDen.findImageFile(dir, firstPage) ?: findFirstImage(dir) ?: return null
             val bytes = file.openInputStream().use { it.readBytes() }
             val size = platform.imageProbe().probe(bytes) ?: return null
             val value = "${size.width}×${size.height}"
@@ -3129,10 +3104,10 @@ class MainViewModel {
     private fun findFirstImage(dir: StorageRef): StorageRef? {
         val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
         val children = dir.children() ?: return null
-        return children
-            .filter { !it.isDirectory() }
+        return children.asSequence()
             .filter { it.name().substringAfterLast('.', "").lowercase() in extensions }
-            .minByOrNull { it.name() }
+            .sortedBy { it.name() }
+            .firstOrNull { !it.isDirectory() }
     }
 
     private fun engine(): DownloadEngine {

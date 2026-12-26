@@ -42,6 +42,29 @@ class ReaderSessionTest {
         return ReaderSession(this, id, origin, queen, store = store)
     }
 
+    @Test fun cancelledPreparationCannotPublishLateAccessError() = runBlocking {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val errors = AtomicInteger()
+        val old = session(11, false) { error("unexpected fetch") }
+        val preparation = old.prepare(onFailure = { errors.incrementAndGet() }) {
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            throw java.nio.file.AccessDeniedException("old")
+        }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            old.close()
+            release.countDown()
+            preparation.join()
+            assertTrue(preparation.isCancelled)
+            assertEquals(0, errors.get())
+        } finally {
+            release.countDown()
+            old.close()
+        }
+    }
+
     @Test fun lateNetworkResponseCannotPopulateNextGallery() = runBlocking {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)

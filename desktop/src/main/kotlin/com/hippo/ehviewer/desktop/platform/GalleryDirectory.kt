@@ -17,14 +17,22 @@ internal fun checkGalleryDirectory(root: Path, target: Path, expectedRealRoot: P
     if (!Files.notExists(child, NOFOLLOW_LINKS)) checkChild(parent, child, true)
 }
 
-internal fun checkChild(parent: Path, child: Path, directory: Boolean) {
+internal fun checkChild(
+    parent: Path, child: Path, directory: Boolean?, realParent: Path = parent.toRealPath(),
+): BasicFileAttributes {
     check(child.parent == parent && child == child.normalize()) { "路径越界：$child" }
     val attrs = Files.readAttributes(child, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-    check(!attrs.isSymbolicLink && !attrs.isOther && (if (directory) attrs.isDirectory else attrs.isRegularFile)) {
+    val expected = when (directory) {
+        true -> attrs.isDirectory
+        false -> attrs.isRegularFile
+        null -> attrs.isDirectory || attrs.isRegularFile
+    }
+    check(!attrs.isSymbolicLink && !attrs.isOther && expected) {
         "拒绝链接或异常文件：$child"
     }
     // Also reject junctions and short-name aliases. On Windows Path.equals ignores case.
-    check(child.toRealPath() == parent.toRealPath().resolve(child.fileName)) { "路径已重定向：$child" }
+    check(child.toRealPath() == realParent.resolve(child.fileName)) { "路径已重定向：$child" }
+    return attrs
 }
 
 /** Inspect the entire tree before removing anything. Unknown links are preserved for manual review. */

@@ -411,8 +411,9 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             if (info.state != DownloadInfo.STATE_FINISH) {
                 continue
             }
-            val existing = library().get(info.gid)
+            val existing: LibraryItem?
             val resolved = try {
+                existing = library().get(info.gid)
                 owners.resolve(info.gid, dirnames[info.gid], existing)
             } catch (e: GalleryDirectoryException) {
                 org.slf4j.LoggerFactory.getLogger(javaClass).warn("跳过画廊 {} 同步，{}", info.gid, e.message)
@@ -469,22 +470,47 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE gid = ?", label, gid)
 
     internal fun replaceLibraryLabel(old: String, label: String?) =
-        execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE json_extract(data, '$.label') = ?", label, old)
+        execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.label') END = ?", label, old)
 
     // Import and archive commits already hold the transaction and the same reentrant lock.
     private fun writeWithOwnership(write: () -> Unit) = synchronized(lock) {
         if (connection.autoCommit) inTransaction(write) else write()
     }
 
-    private inner class LibraryRepo : LibraryRepository {
-        override fun getAll(): List<LibraryItem> =
-            queryAll("SELECT data FROM library", LibraryItem::class.java)
-                .sortedByDescending { it.lastReadTime }
+    internal data class LibrarySnapshot(val items: List<LibraryItem>, val damaged: List<Long>)
 
-        override fun get(gid: Long): LibraryItem? =
-            queryOne("SELECT data FROM library WHERE gid = ?", gid, LibraryItem::class.java)
+    internal fun librarySnapshot(): LibrarySnapshot = synchronized(lock) {
+        val items = ArrayList<LibraryItem>()
+        val damaged = ArrayList<Long>()
+        connection.createStatement().use { statement ->
+            statement.executeQuery("SELECT gid, data FROM library").use { rows ->
+                while (rows.next()) {
+                    val gid = rows.getLong(1)
+                    val item = decodeLibraryRow(gid, rows.getString(2))
+                    if (item == null) damaged.add(gid) else items.add(item)
+                }
+            }
+        }
+        items.sortByDescending { it.lastReadTime }
+        LibrarySnapshot(items, damaged)
+    }
+
+    private inner class LibraryRepo : LibraryRepository {
+        override fun getAll(): List<LibraryItem> = librarySnapshot().items
+
+        override fun get(gid: Long): LibraryItem? = synchronized(lock) {
+            connection.prepareStatement("SELECT data FROM library WHERE gid = ?").use { query ->
+                query.setLong(1, gid)
+                query.executeQuery().use { rows ->
+                    if (!rows.next()) return@synchronized null
+                    decodeLibraryRow(gid, rows.getString(1))
+                        ?: throw GalleryDirectoryException("本地库记录损坏，无法确认画廊 $gid 的目录")
+                }
+            }
+        }
 
         override fun upsert(item: LibraryItem) = writeWithOwnership {
+            get(item.gid) // Refuse to overwrite an unreadable row.
             val keys = owners.libraryKeys(item)
             if (keys.isNotEmpty()) owners.resolve(item.gid, downloads().getDirname(item.gid), item)
             execute(

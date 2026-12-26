@@ -11,8 +11,14 @@ import com.hippo.ehviewer.spider.SpiderDen
  * 文件名规则与 SpiderDen.generateImageFilename/findImageFile 保持一致。
  */
 internal object LibraryLocalFiles {
-    fun downloadFiles(dir: StorageRef): List<StorageRef> =
-        dir.children().orEmpty().filterNot { it.isDirectory }.sortedBy { it.name() }
+    fun scan(
+        dir: StorageRef?,
+        verifyImages: Boolean = true,
+        reuse: (String) -> Set<Int>? = { null },
+    ): Pair<String, Set<Int>> {
+        if (dir == null) return "unmapped" to emptySet()
+        return (dir as NioStorageRef).scanImages(::pageIndex, verifyImages, reuse)
+    }
 
     fun deleteDownload(storage: Storage, item: LibraryItem) {
         require(item.sourceType == LibraryItem.SOURCE_DOWNLOAD)

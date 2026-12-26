@@ -52,7 +52,7 @@ class GalleryDirectoryTest {
                 val original = Files.writeString(target.resolve("00000001.jpg"), "original")
                 val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item) as NioStorageRef
                 withDirectoryLink(target.resolve("nested"), external) {
-                    assertThrows(IllegalStateException::class.java) { LibraryLocalFiles.downloadFiles(dir) }
+                    assertThrows(IllegalStateException::class.java) { LibraryLocalFiles.scan(dir) }
                     assertThrows(IllegalStateException::class.java) { LibraryLocalFiles.deleteDownload(storage, item) }
                 }
                 repos.library().delete(item.gid)
@@ -92,6 +92,74 @@ class GalleryDirectoryTest {
                 assertEquals("keep", Files.readString(sentinel))
                 assertEquals("keep", Files.readString(outer))
             } finally { CoreRepositories.init(previous) }
+        }
+    }
+
+    @Test fun malformedLibraryRowsDoNotBlockUpgradeOrOverwriteOriginals() {
+        for (partial in listOf(false, true)) {
+            val file = root.resolve("old-$partial.db")
+            DriverManager.getConnection("jdbc:sqlite:$file").use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute("CREATE TABLE library(gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
+                    if (partial) st.execute("ALTER TABLE library ADD COLUMN dir_key TEXT")
+                    st.execute("INSERT INTO library(gid,data) VALUES(1,'{'),(2,'null'),(3,'{\"gid\":3,\"sourcePath\":\"Good\"}')")
+                }
+            }
+            repeat(2) {
+                SqliteRepositories(file).use { repos ->
+                    for (gid in 1L..2L) repos.downloads().upsert(DownloadInfo(gid).apply { state = DownloadInfo.STATE_FINISH })
+                    repos.syncFinishedDownloadsToLibrary { 0 }
+                    assertEquals(listOf(3L), repos.library().getAll().map { it.gid })
+                    assertEquals(setOf(1L, 2L), repos.librarySnapshot().damaged.toSet())
+                    assertThrows(IllegalStateException::class.java) { repos.downloads().putDirname(5L, "good") }
+                    assertThrows(IllegalStateException::class.java) { repos.library().upsert(LibraryItem(1)) }
+                }
+            }
+            DriverManager.getConnection("jdbc:sqlite:$file").use { conn ->
+                conn.createStatement().use { st ->
+                    st.executeQuery("SELECT data FROM library WHERE gid<3 ORDER BY gid").use { rows ->
+                        assertEquals(listOf("{", "null"), buildList { while (rows.next()) add(rows.getString(1)) })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun scanRechecksOwnerTwiceRegardlessOfPageCount() {
+        val folder = Files.createDirectory(root.resolve("gallery"))
+        val bytes = java.io.ByteArrayOutputStream().apply {
+            javax.imageio.ImageIO.write(java.awt.image.BufferedImage(2, 2, 1), "png", this)
+        }.toByteArray()
+        SqliteRepositories(db).use { repos ->
+            repos.downloads().putDirname(1, "gallery")
+            var checks = 0
+            val dir = NioStorage(root).galleryDir("gallery") {
+                checks++
+                repos.downloads().resolveDirname(1, "gallery")
+            }
+            for (count in listOf(1, 256)) {
+                for (i in 0 until count) Files.write(folder.resolve(SpiderDen.generateImageFilename(i, ".png")), bytes)
+                checks = 0
+                val (fp, pages) = LibraryLocalFiles.scan(dir)
+                assertEquals((0 until count).toSet(), pages)
+                assertEquals(2, checks)
+                checks = 0
+                assertSame(pages, LibraryLocalFiles.scan(dir) { if (it == fp) pages else null }.second)
+                assertEquals(2, checks)
+                assertEquals(pages, LibraryLocalFiles.scan(dir, verifyImages = false).second)
+                checks = 0
+                val files = (dir as NioStorageRef).regularFiles()
+                assertEquals(count, files.size)
+                assertEquals(2, checks)
+                assertTrue(files.first().isCompleteImage)
+                assertEquals(3, checks)
+            }
+            assertThrows(IllegalStateException::class.java) {
+                LibraryLocalFiles.scan(dir) {
+                    repos.downloads().putDirname(1, "new")
+                    emptySet()
+                }
+            }
         }
     }
 
