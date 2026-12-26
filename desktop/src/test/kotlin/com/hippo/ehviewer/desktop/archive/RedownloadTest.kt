@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.client.parser.GalleryPageParser
+import com.hippo.ehviewer.spider.SpiderQueen
 import com.hippo.ehviewer.core.repo.CoreRepositories
 import com.hippo.ehviewer.core.platform.Storage
 import com.hippo.ehviewer.core.platform.StorageRef
@@ -472,6 +473,39 @@ class RedownloadTest {
         assertNull(repos.pendingInstall())
     }
 
+    @Test fun redirectedDownloadAndOutsideReplacementFailBeforeWriting() {
+        val outside = Files.createDirectory(root.resolve("outside"))
+        val moved = Files.move(target, outside.resolve("gallery"))
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                pageReplacement(root, repos).install(DownloadInfo(42), NioStorageRef(moved), { fail() }, {}, { it.run() })
+            }
+            com.hippo.ehviewer.desktop.platform.withDirectoryLink(target, moved) {
+                val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+                var finished = false
+                SpiderQueen(NioStorage(root), item, fetcher, 2).use { queen ->
+                    queen.downloadAll(object : SpiderQueen.DownloadListener {
+                        override fun onPageFailure(index: Int, total: Int, error: Throwable) {
+                            errors.add(error)
+                        }
+                        override fun onFinished(success: Int, failed: Int) {
+                            finished = success == 0 && failed == item.pages
+                        }
+                    })
+                }
+                assertTrue(finished)
+                assertEquals(item.pages, errors.size)
+                assertTrue(errors.all { it is IllegalStateException })
+                engine.enqueue(item, null, false)
+                awaitState(STATE_FAILED)
+                assertTrue(requests.isEmpty())
+                assertNull(repos.pendingInstall())
+                assertFalse(Files.exists(moved.resolve(".ehviewer")))
+                assertArrayEquals(old, Files.readAllBytes(page(0)))
+            }
+        } finally { Files.move(moved, target) }
+    }
+
     @Test fun stagingWriteFailureAndBusyJournalPreserveOriginal() {
         val install = pageReplacement(root, repos)
         val info = DownloadInfo(42).apply { pages = 2 }
@@ -486,7 +520,7 @@ class RedownloadTest {
         repos.beginInstall(pending)
         engine.redownload(item, null, false)
         awaitState(STATE_FAILED)
-        assertEquals(pending, repos.pendingInstall())
+        assertEquals(pending.copy(realRoot = target.parent.toRealPath()), repos.pendingInstall())
         verify(IMAGE_MODE_ORIGIN, old)
     }
 

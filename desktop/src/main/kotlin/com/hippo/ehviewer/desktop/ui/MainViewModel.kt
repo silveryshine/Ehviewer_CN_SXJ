@@ -49,6 +49,7 @@ import com.hippo.ehviewer.desktop.archive.ArchiveTaskController
 import com.hippo.ehviewer.desktop.archive.installArchive
 import com.hippo.ehviewer.desktop.archive.verifyArchiveDirectory
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.desktop.platform.checkGalleryDirectory
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.spider.DownloadRateLimiter
@@ -1440,7 +1441,7 @@ class MainViewModel {
             val platform = DesktopBootstrap.get()
             check(archiveTarget(task) == target) { "下载目录已更改，请重新下载归档" }
             val count = installArchive(
-                zip, target, task.pages, platform.repositories, task.id,
+                zip, target, task.pages, platform.repositories, task.id, platform.currentDownloadDirectory(), task.gid,
                 checkActive = { ensureActive() },
             ) { pages ->
                 saveArchiverDownload(detail, pages, task.origin)
@@ -1458,7 +1459,7 @@ class MainViewModel {
         val dir = SpiderDen.getGalleryDownloadDir(storage, task.toGalleryDetail()) as NioStorageRef
         val root = (storage.downloadDir() as NioStorageRef).path.toAbsolutePath().normalize()
         val target = dir.path.toAbsolutePath().normalize()
-        require(target.parent == root && !Files.isSymbolicLink(target)) { "归档下载目录无效：$target" }
+        checkGalleryDirectory(root, target)
         return target
     }
 
@@ -1745,7 +1746,19 @@ class MainViewModel {
             },
         )
         session.scope.launch(Dispatchers.IO) {
-            val localPages = loadReaderPages(info)
+            val localPages = try {
+                loadReaderPages(info)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Swing) {
+                    if (readerState?.session === session) {
+                        readerState = ReaderUiState(session = session, info = info, pages = emptyList(),
+                            error = "无法读取画廊目录：${e.message}")
+                    }
+                }
+                return@launch
+            }
             ensureActive()
             val localByIndex = localPages.associateBy { it.index }
             val total = if (info.pages > 0) {
@@ -2023,7 +2036,8 @@ class MainViewModel {
         }
     }
 
-    private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {        val platform = DesktopBootstrap.get()
+    private fun loadReaderPages(info: GalleryInfo): List<ReaderPage> {
+        val platform = DesktopBootstrap.get()
         val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info) ?: return emptyList()
         val children = dir.children() ?: return emptyList()
         val extensions = setOf("jpg", "jpeg", "png", "gif", "webp")
@@ -2219,12 +2233,19 @@ class MainViewModel {
             }.onFailure { logger.warn("library image-mode persist failed", it) }
         }
 
+        var scanError: String? = null
         try {
             for ((index, item) in targets.withIndex()) {
                 coroutineContext.ensureActive()
                 if (generation != libraryRequest.generation) return
                 val scan = runCatching {
                     scanLocalLibraryItem(item, downloadInfos[item.gid], reuseVerifiedPages = true, generation = generation)
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    libraryScanCache.remove(item.gid)
+                    missing.remove(item.gid)
+                    logger.warn("画廊目录检查失败 gid={}", item.gid, e)
+                    scanError = "画廊 ${item.gid} 检查失败：${e.message}"
                 }.getOrNull()
                 coroutineContext.ensureActive()
                 if (generation != libraryRequest.generation) return
@@ -2264,6 +2285,7 @@ class MainViewModel {
                 if (generation == libraryRequest.generation) {
                     libraryState = libraryState.copy(
                         missingLocalIds = missing.toSet(),
+                        message = scanError ?: libraryState.message,
                         fileScanProgress = null,
                     )
                 }
@@ -2295,7 +2317,6 @@ class MainViewModel {
         val storage = platform.storage()
         val knownPages = maxOf(item.pages, downloadInfo?.pages ?: 0).coerceAtLeast(0)
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
-            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
         val cached = libraryScanCache[item.gid]
         val children: List<StorageRef>
         val fingerprint = StringBuilder()
@@ -2303,9 +2324,7 @@ class MainViewModel {
             children = emptyList()
             fingerprint.append("missing|").append(item.sourcePath.orEmpty()).append('|').append(knownPages)
         } else {
-            children = (dir.children() ?: emptyArray())
-                .filter { !it.isDirectory() }
-                .sortedBy { it.name() }
+            children = LibraryLocalFiles.downloadFiles(dir)
             fingerprint.append("dir|").append((dir as? NioStorageRef)?.path ?: item.sourcePath)
                 .append('|').append(knownPages).append('|')
             for (child in children) {
@@ -2511,7 +2530,7 @@ class MainViewModel {
                         throw cancelled
                     } catch (error: Exception) {
                         logger.warn("Failed to remove library item gid={}", item.gid, error)
-                        failed.add(item.title ?: item.gid.toString())
+                        failed.add("${item.title ?: item.gid}（${error.message}）")
                     }
                 }
                 removed to failed
@@ -2542,26 +2561,14 @@ class MainViewModel {
     private fun deleteLibraryFiles(item: LibraryItem): Boolean {
         val platform = DesktopBootstrap.get()
         if (item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
-            val dir = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), item)
-                ?: item.sourcePath?.let { platform.storage().downloadDir().child(it) }
-            if (dir == null || !dir.exists()) return true
-            return deleteStorageTree(dir)
+            LibraryLocalFiles.deleteDownload(platform.storage(), item)
+            return true
         }
         val path = item.sourcePath ?: return true
         return runCatching {
             Files.deleteIfExists(java.nio.file.Paths.get(path))
             true
         }.getOrDefault(false)
-    }
-
-    private fun deleteStorageTree(ref: StorageRef): Boolean {
-        if (!ref.exists()) return true
-        if (ref.isDirectory()) {
-            ref.children()?.forEach { child ->
-                if (!deleteStorageTree(child)) return false
-            }
-        }
-        return ref.delete()
     }
 
     fun redownloadLibraryItem(item: LibraryItem) {
@@ -2574,11 +2581,10 @@ class MainViewModel {
     private fun hasLocalLibraryImages(item: LibraryItem): Boolean {
         val storage = DesktopBootstrap.get().storage()
         val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item)
-            ?: item.sourcePath?.let { storage.downloadDir().child(it) }
             ?: return false
         if (!dir.exists() || !dir.isDirectory()) return false
-        val children = dir.children() ?: return false
-        return LibraryLocalFiles.pageNumbers(children.filterNot { it.isDirectory }.map { it.name() })
+        val children = LibraryLocalFiles.downloadFiles(dir)
+        return LibraryLocalFiles.pageNumbers(children.map { it.name() })
             .any { item.pages <= 0 || it < item.pages }
     }
 
@@ -2590,9 +2596,24 @@ class MainViewModel {
         completeLibraryDownloads(listOf(item))
     }
 
+    private fun launchDirectoryAction(library: Boolean, action: suspend () -> Unit) {
+        scope.launch(Dispatchers.Swing) {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("画廊操作失败", e)
+                val message = "画廊操作失败：${e.message}"
+                if (library) libraryState = libraryState.copy(message = message)
+                else downloadLabelMessage = message
+            }
+        }
+    }
+
     fun completeLibraryDownloads(items: List<LibraryItem>) {
         if (items.isEmpty()) return
-        scope.launch {
+        launchDirectoryAction(library = true) {
             withContext(Dispatchers.Swing) {
                 libraryState = libraryState.copy(message = "正在检查本地缺页…")
             }
@@ -2653,7 +2674,7 @@ class MainViewModel {
     }
 
     fun redownloadLibraryItemsReverse(items: List<LibraryItem>) {
-        scope.launch {
+        launchDirectoryAction(library = true) {
             val result = withContext(Dispatchers.IO) {
                 val engine = engine()
                 var count = 0
@@ -2842,7 +2863,7 @@ class MainViewModel {
 
     private fun enqueueDownloadWithLabel(info: GalleryInfo, label: String?) {
         val clean = label?.trim()?.takeIf { it.isNotEmpty() }
-        scope.launch {
+        launchDirectoryAction(library = false) {
             withContext(Dispatchers.IO) {
                 ensureDownloadLabel(clean)
                 engine().enqueue(info, clean)
@@ -3060,12 +3081,15 @@ class MainViewModel {
         }
     }
 
-    fun openDownloadFolder(info: DownloadInfo) {        scope.launch(Dispatchers.IO) {
-            val platform = DesktopBootstrap.get()
-            val ref = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
-            val path = (ref as? NioStorageRef)?.path
-            val target = path?.takeIf { it.toFile().exists() } ?: platform.currentDownloadDirectory()
-            runCatching { java.awt.Desktop.getDesktop().open(target.toFile()) }
+    fun openDownloadFolder(info: DownloadInfo) {
+        launchDirectoryAction(library = false) {
+            withContext(Dispatchers.IO) {
+                val platform = DesktopBootstrap.get()
+                val ref = SpiderDen.getExistingGalleryDownloadDir(platform.storage(), info)
+                val path = (ref as? NioStorageRef)?.path
+                val target = path?.takeIf { Files.exists(it) } ?: platform.currentDownloadDirectory()
+                java.awt.Desktop.getDesktop().open(target.toFile())
+            }
         }
     }
 

@@ -4,6 +4,7 @@ import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.DownloadEngine
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.desktop.platform.checkGalleryDirectory
 import com.hippo.ehviewer.desktop.platform.PageImages
 import com.hippo.ehviewer.desktop.isImageEntry
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
@@ -46,24 +47,22 @@ internal fun installArchive(
     expectedPages: Int,
     repos: SqliteRepositories,
     taskId: Long,
+    root: Path,
+    gid: Long,
     checkActive: () -> Unit,
     commit: (Int) -> Unit,
-): Int = installPages(target, repos, taskId, false, checkActive,
-    stage = { extractPages(zip, it, expectedPages, checkActive) },
+): Int = installPages(target, repos, taskId, root, gid, false, checkActive,
+    stage = { entry -> extractPages(zip, entry.staged, expectedPages, checkActive) { entry.verify(root) } },
     commitGuard = { it.run() }, commit = commit)
 
 internal fun pageReplacement(root: Path, repos: SqliteRepositories) =
     DownloadEngine.PageReplacement { info, directory, download, checkActive, guard ->
-        val target = (directory as NioStorageRef).path.toAbsolutePath().normalize()
-        require(target.parent == root.toAbsolutePath().normalize() && !Files.isSymbolicLink(target)) {
-            "重下目录无效：$target"
-        }
-        Files.createDirectories(target)
-        // Windows junctions can redirect writes even when isSymbolicLink returns false.
-        require(target.toRealPath() == root.toRealPath().resolve(target.fileName)) { "重下目录已重定向：$target" }
-        installPages(target, repos, info.gid, true, checkActive::run, stage = { staged ->
-            download.accept(NioStorageRef(staged))
+        val target = (directory as NioStorageRef).path.toAbsolutePath()
+        installPages(target, repos, info.gid, root, info.gid, true, checkActive::run, stage = { entry ->
+            val staged = entry.staged
+            download.accept(NioStorageRef(staged) { entry.verify(root) })
             checkActive.run()
+            entry.verify(root)
             check(info.pages > 0 && info.downloaded == info.pages) { "重下未完成，保留原画廊" }
             // Every page was decoded before atomic publication. Recheck the staged files and sequence.
             val files = Files.list(staged).use { it.sorted().toList() }
@@ -95,24 +94,36 @@ private fun installPages(
     target: Path,
     repos: SqliteRepositories,
     taskId: Long,
+    root: Path,
+    gid: Long,
     redownload: Boolean,
     checkActive: () -> Unit,
-    stage: (Path) -> List<Path>,
+    stage: (ArchiveJournal) -> List<Path>,
     commitGuard: (Runnable) -> Unit,
     commit: (Int) -> Unit,
 ): Int {
+    fun verifyOwner() {
+        repos.downloads().resolveDirname(gid, target.fileName.toString())
+    }
+    verifyOwner()
+    checkGalleryDirectory(root, target)
     Files.createDirectories(target)
     val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
     val work = target.toAbsolutePath().normalize().resolve(prefix + UUID.randomUUID())
-    val entry = ArchiveJournal(work, taskId)
+    val entry = ArchiveJournal(work, taskId, realRoot = root.toRealPath(), gid = gid)
+    entry.verify(root)
     repos.beginInstall(entry)
     val count: Int
     try {
         Files.createDirectory(work)
+        entry.verify(root)
         verifyArchiveDirectory(work)
         Files.createDirectory(entry.backup)
         Files.createDirectory(entry.staged)
-        val pages = stage(entry.staged)
+        entry.verify(root)
+        val pages = stage(entry)
+        entry.verify(root)
+        verifyOwner()
         count = pages.size
         val old = Files.list(target).use { stream ->
             stream.filter { file ->
@@ -126,23 +137,29 @@ private fun installPages(
         repos.advanceInstall(work, InstallPhase.BACKING_UP)
         for (file in old) {
             checkActive()
+            entry.verify(root)
+            verifyOwner()
             Files.move(file, entry.backup.resolve(file.fileName))
         }
         repos.advanceInstall(work, InstallPhase.REPLACING)
         for (file in pages) {
             checkActive()
+            entry.verify(root)
+            verifyOwner()
             Files.move(file, target.resolve(file.fileName))
         }
         checkActive()
         commitGuard {
             repos.inTransaction {
+                entry.verify(root)
+                verifyOwner()
                 commit(count)
                 repos.advanceInstall(work, InstallPhase.COMMITTED)
             }
         }
     } catch (failure: Throwable) {
         try {
-            recoverArchiveInstall(repos)
+            recoverArchiveInstall(repos, root)
         } catch (recovery: Exception) {
             recovery.addSuppressed(failure)
             throw recovery
@@ -151,14 +168,16 @@ private fun installPages(
     }
     // A cleanup error after commit must never trigger rollback.
     try {
-        recoverArchiveInstall(repos)
+        recoverArchiveInstall(repos, root)
     } catch (e: IOException) {
         log.warn("归档已提交，下次启动将重试清理 $work", e)
     }
     return count
 }
 
-private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -> Unit): List<Path> =
+private fun extractPages(
+    zip: Path, work: Path, expected: Int, checkActive: () -> Unit, verifyStage: () -> Unit,
+): List<Path> =
     ZipFile(zip.toFile()).use { archive ->
         val entries = archive.entries().asSequence().filter {
             !it.isDirectory && !it.name.contains("..") && isImageEntry(it.name)
@@ -175,11 +194,12 @@ private fun extractPages(zip: Path, work: Path, expected: Int, checkActive: () -
         val buffer = ByteArray(64 * 1024)
         entries.mapIndexed { index, entry ->
             checkActive()
+            verifyStage()
             val ext = "." + entry.name.substringAfterLast('.').lowercase()
             val file = work.resolve(SpiderDen.generateImageFilename(index, ext))
             val crc = CRC32()
             CheckedInputStream(archive.getInputStream(entry), crc).use { input ->
-                Files.newOutputStream(file).use { out ->
+                Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW).use { out ->
                     copyArchivePage(input, out, buffer, entry.size, checkActive)
                 }
             }

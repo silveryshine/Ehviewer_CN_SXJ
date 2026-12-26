@@ -141,11 +141,10 @@ class SpiderMetadataTest {
                 repos.downloads().putDirname(gallery.gid, legacy.fileName.toString())
                 assertEquals(legacy, (SpiderDen.getGalleryDownloadDir(storage, gallery) as NioStorageRef).path)
                 assertEquals(legacy, (SpiderDen.getExistingGalleryDownloadDir(storage, gallery) as NioStorageRef).path)
-                repos.downloads().putDirname(gallery.gid, "123456-old\u0001title... ")
-                val repaired = SpiderDen(storage, gallery)
-                assertTrue(repaired.prepareDownloadStorage())
-                assertEquals("123456-old_title", repaired.downloadDir.name())
-                assertEquals("123456-old_title", repos.downloads().getDirname(gallery.gid))
+                org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+                    repos.downloads().putDirname(gallery.gid, "123456-old\u0001title... ")
+                }
+                assertEquals(legacy.fileName.toString(), repos.downloads().getDirname(gallery.gid))
             } finally {
                 CoreRepositories.init(previous)
             }

@@ -148,9 +148,8 @@ public final class DownloadEngine implements AutoCloseable {
             download.imageMode = local.imageMode;
             if (download.pages <= 0) download.pages = local.pages;
             String name = local.downloadDirname != null ? local.downloadDirname : local.sourcePath;
-            if (name != null && !name.isBlank() && !name.contains("/") && !name.contains("\\")
-                    && !name.contains(":") && !name.equals(".") && !name.equals("..")
-                    && mRepositories.downloads().getDirname(info.gid) == null) {
+            name = mRepositories.downloads().resolveDirname(info.gid, name);
+            if (name != null && mRepositories.downloads().getDirname(info.gid) == null) {
                 mRepositories.downloads().putDirname(info.gid, name);
             }
         }

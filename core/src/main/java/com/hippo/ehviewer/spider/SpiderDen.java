@@ -6,6 +6,7 @@ import com.hippo.ehviewer.core.repo.CoreRepositories;
 import com.hippo.ehviewer.core.repo.Repositories;
 import com.hippo.ehviewer.core.platform.Storage;
 import com.hippo.ehviewer.core.platform.StorageRef;
+import com.hippo.ehviewer.dao.LibraryItem;
 
 import java.util.regex.Pattern;
 
@@ -17,7 +18,7 @@ public final class SpiderDen {
 
     private static final Pattern INVALID_FILENAME = Pattern.compile("[\\x00-\\x1f\\\\/:*?\"<>|]");
     private static final Pattern DEVICE_NAME = Pattern.compile(
-            "(?i)^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *(?:\\.|$)");
+            "(?i)^(?:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|CLOCK\\$|(?:COM|LPT)[1-9¹²³]) *(?:\\.|$)");
 
     // With dot，与 Android GalleryProvider2 保持一致
     public static final String[] SUPPORT_IMAGE_EXTENSIONS = {
@@ -35,35 +36,48 @@ public final class SpiderDen {
 
     public static StorageRef getExistingGalleryDownloadDir(Storage storage, GalleryInfo info) {
         Repositories repos = CoreRepositories.get();
-        if (repos == null) {
-            return null;
-        }
-        String dirname = usableName(repos.downloads().getDirname(info.gid), storage, info.gid);
-        return dirname == null ? null : storage.downloadDir().child(dirname);
+        String name = resolveName(repos, info);
+        return name == null ? null : checkedDirectory(storage, repos, info.gid, name);
     }
 
     public static StorageRef getGalleryDownloadDir(Storage storage, GalleryInfo info) {
         Repositories repos = CoreRepositories.get();
-        String stored = repos == null ? null : repos.downloads().getDirname(info.gid);
-        String dirname = usableName(stored, storage, info.gid);
+        String dirname = resolveName(repos, info);
         if (dirname == null) {
             dirname = sanitizeFilename(info.gid + "-" + EhUtils.getSuitableTitle(info), storage.galleryNameLimit());
         }
-        if (repos != null && !dirname.equals(stored)) repos.downloads().putDirname(info.gid, dirname);
-        StorageRef parent = storage.downloadDir();
-        storage.ensureDirectory(parent);
-        return parent.child(dirname);
+        StorageRef directory = checkedDirectory(storage, repos, info.gid, dirname);
+        if (repos != null && !dirname.equals(repos.downloads().getDirname(info.gid))) {
+            repos.downloads().putDirname(info.gid, dirname);
+        }
+        return directory;
     }
 
-    // The old generator stored its name before Windows had accepted the path.
-    // Keep legal legacy names even when they exceed today's conservative budget.
-    private static String usableName(String name, Storage storage, long gid) {
-        if (name != null && name.startsWith(gid + "-") && !name.contains("/") && !name.contains("\\")
-                && (name.length() > 255 || name.endsWith(".") || name.endsWith(" ")
-                || INVALID_FILENAME.matcher(name).find())) {
-            return sanitizeFilename(name, storage.galleryNameLimit());
+    public static boolean isValidDirectoryName(String name) {
+        return name != null && !name.isBlank() && name.length() <= 255
+                && !name.endsWith(".") && !name.endsWith(" ")
+                && !INVALID_FILENAME.matcher(name).find() && !DEVICE_NAME.matcher(name).find();
+    }
+
+    private static String resolveName(Repositories repos, GalleryInfo info) {
+        String fallback = null;
+        if (info instanceof LibraryItem item && LibraryItem.SOURCE_DOWNLOAD.equals(item.sourceType)) {
+            if (item.downloadDirname != null && item.sourcePath != null
+                    && !item.downloadDirname.equalsIgnoreCase(item.sourcePath)) {
+                throw new IllegalStateException("画廊目录记录不一致：" + info.gid);
+            }
+            fallback = item.downloadDirname != null ? item.downloadDirname : item.sourcePath;
         }
-        return name;
+        return repos == null ? fallback : repos.downloads().resolveDirname(info.gid, fallback);
+    }
+
+    private static StorageRef checkedDirectory(Storage storage, Repositories repos, long gid, String name) {
+        if (!isValidDirectoryName(name)) throw new IllegalStateException("无效的画廊目录：" + name);
+        return storage.galleryDir(name, () -> {
+            if (repos != null && !name.equalsIgnoreCase(repos.downloads().resolveDirname(gid, name))) {
+                throw new IllegalStateException("画廊目录已变更：" + gid);
+            }
+        });
     }
 
     synchronized void stageIn(StorageRef directory) {
@@ -89,6 +103,7 @@ public final class SpiderDen {
     }
 
     public static StorageRef findImageFile(StorageRef dir, int index) {
+        if (dir == null) throw new IllegalStateException("画廊目录不可用");
         for (String extension : SUPPORT_IMAGE_EXTENSIONS) {
             StorageRef file = dir.child(generateImageFilename(index, extension));
             if (file.exists() && file.isCompleteImage()) {

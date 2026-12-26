@@ -24,7 +24,7 @@ class ArchiveInstallerTest {
     @get:Rule val tmp = TemporaryFolder()
     private fun installArchive(zip: Path, target: Path, pages: Int, check: () -> Unit, commit: (Int) -> Unit) =
         SqliteRepositories(tmp.root.toPath().resolve("ehviewer.db")).use {
-            installArchive(zip, target, pages, it, 1L, check, commit)
+            installArchive(zip, target, pages, it, 1L, target.parent, 42L, check, commit)
         }
     private val target by lazy { tmp.newFolder("gallery").toPath() }
     private val old by lazy { Files.writeString(target.resolve("00000001.jpg"), "old") }
@@ -259,7 +259,7 @@ private object InterruptedInstall {
                     }
                 }, check) { error("Expected interruption") }
             } else {
-                installArchive(Path.of(args[2]), target, 2, repos, 42, check::run) { error("Expected interruption") }
+                installArchive(Path.of(args[2]), target, 2, repos, 42, target.parent, 42L, check::run) { error("Expected interruption") }
             }
         }
     }

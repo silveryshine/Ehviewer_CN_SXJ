@@ -2,11 +2,11 @@
 
 **执行基线**　`f2bfebea`。该提交与一期完成时的 `23155b8d` 在 `core`、`desktop`、`app` 上没有代码差异。[一期修复计划](docs/desktop-history/WINDOWS_BUGFIX_PLAN.md) 保留历史记录。二期以 Windows 桌面版和共享核心为范围，Android 接收端仅作兼容性对照。
 
-**当前进度**　0 / 52 项完成。重置前的二期尝试未包含在该基线中，相关审查发现已转成回归要求。本文只调整计划，未重新运行测试。一期 309 项通过记录不能作为二期的验收结果。
+**当前进度**　2 / 52 项完成，其中 P0 已完成 2 / 4。第一批 W2-01、W2-03 已在当前工作区实现，尚未提交。验收记录见[第一批](#batch-1)及文末。
 
 ## 从哪里开始
 
-**下一步做第一批 W2-01 和 W2-03。** 先为普通下载、扫描、删除和恢复建立同一套目录身份判定。W2-02 可以独立推进。首轮四项 P0 的执行顺序如下。
+**下一步做 W2-02 归档弹窗请求隔离**，随后做 W2-04 同画廊操作互斥。首轮四项 P0 的执行顺序如下。
 
 | 步骤 | 工作 | 完成条件 |
 |---|---|---|
@@ -44,7 +44,7 @@
 
 | 批次 | 共享能力 | 项数 | 批内顺序 | 依赖 |
 |---:|---|---:|---|---|
-| 1 | [画廊目录解析与归属管理](#batch-1) | 2 | W2-01 → W2-03 | 先统一目录身份，再把校验接入正常操作和恢复。 |
+| 1 | [画廊目录解析与归属管理（已完成）](#batch-1) | 2 | W2-01 → W2-03 | 先统一目录身份，再把校验接入正常操作和恢复。 |
 | 2 | [同一画廊的写入、替换和删除](#batch-2) | 6 | W2-04 → W2-05 → W2-06 → W2-07 → W2-08 → W2-27 | 依赖第一批目录身份。W2-04 先建立互斥，再接入文件和状态更新。 |
 | 3 | [归档请求、续传与安装失败处理](#batch-3) | 5 | W2-02 → W2-15 → W2-16 → W2-19 → W2-20 | W2-02 独立提前。W2-16 接入第二批的操作权与全局事务槽。 |
 | 4 | [会话、退出与数据目录迁移](#batch-4) | 7 | W2-23 → W2-11 → W2-10 → W2-09 → W2-13 → W2-12 → W2-14 | 先建立关闭和停写流程，再迁移与切换。启动恢复必须先于队列恢复。 |
@@ -76,6 +76,10 @@
 
 ## 第 1 批　画廊目录解析与归属管理
 
+**本批回归**　Windows，JDK 21，Gradle 9.6.0 离线重跑。core 90 项通过，desktop 229 项通过，两模块各 0 失败、0 跳过。新增 10 项，包含真实 Windows 目录联接和旧表迁移。未手动操作图形界面。
+
+**范围边界**　应用在访问前和关键写入点复核路径。外部进程在校验和系统调用之间瞬时替换路径的风险仍存在。同一合法目录内下载、替换和删除的全程互斥归 W2-04。此次建表迁移也补上主库初始化失败时的连接关闭，W2-41 仍需覆盖平台其余资源和故障注入。
+
 1. **先明确谁拥有目录。** 由仓储统一查询和原子登记 gid 与目录的对应关系，覆盖 Android 导入、引擎入队、SpiderDen 新建和旧库回退。核对 download_dirname 以及下载来源的 sourcePath、downloadDirname，保留合法中文和旧长名称。历史冲突需报告并保留文件，不能让最后写入者获胜。
 2. **再统一如何访问目录。** core 定义平台存储入口，desktop 负责 Windows 名称、大小写别名、真实路径和链接检查。普通下载、补全、阅读、元数据、库扫描、分辨率探测、删除、归档和重下都从该入口取目录。区分不存在、无权限、归属冲突和重定向，拒绝结果不得继续拼接路径、产生空指针或被误判成缺页。
 3. **最后保护恢复。** 创建替换事务时记录可信根目录及真实路径依据，恢复时同时核对历史依据和当前配置。只比较两个当前解析的真实路径，无法发现整个根目录已改指向。设计旧记录迁移与安全重试，保留原始目标父路径检查，不能只取末级名称重新拼接。
@@ -94,7 +98,13 @@
 
 **补充验收**　除导入检查外，还要通过真实 SpiderDen、SpiderQueen、库扫描和删除入口验证。两个 gid 同时登记同名或仅大小写不同的目录时只能有一个成功。旧库仅有 sourcePath 或 downloadDirname 时同样受保护。无效路径返回明确失败，检查所有页面工作线程正常结束。大库扫描记录查询次数与读取行数，用索引或每轮一次的快照避免每个画廊都全表扫描，删除和发布前重新核对归属。
 
-- [ ] **验收 W2-01**　用隔离临时目录覆盖旧库与新导入、合法中文旧名、顶层及嵌套链接，根目录和外侧哨兵文件均不变，拒绝原因可见。
+**已实现**　[GalleryOwners](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/GalleryOwners.kt#L25) 升级旧表并回填三个索引键，事务内核对映射及下载来源的两个库字段。导入跳过无效或冲突项并记录原因。旧库冲突保留原值，取消对非法历史名的自动清洗，合法中文和长目录沿用。只有 downloadDirname 的条目在同步后仍保留归属。
+
+[目录检查](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/GalleryDirectory.kt#L10) 和 [本地库入口](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/LibraryLocalFiles.kt#L14) 覆盖下载、元数据、阅读、扫描、分辨率探测和删除。删除前先检查整棵目录树，发现联接则保留文件。读取失败给出错误，扫描失败移出缺页集合，独立归档保留单文件操作。
+
+**查询验证**　1,000 个 gid 各写一条映射和一条库记录，执行 1,000 次归属冲突查询，每次查三个索引，匹配自身的三个键，排除自身后共返回 0 行。SQLite 查询计划为 3 个 SEARCH、0 个 SCAN。该计数仅覆盖冲突查询，解析单个 gid 另有两次主键查询，文件访问会重复核对。
+
+- [x] **验收 W2-01**　用隔离临时目录覆盖旧库与新导入、合法中文旧名、顶层及嵌套链接，根目录和外侧哨兵文件均不变，拒绝原因可见。
 
 <a id="w2-03"></a>
 
@@ -108,7 +118,9 @@
 
 **补充验收**　分别改变配置根路径、保持配置路径不变但改变根目录真实指向、重定向画廊或工作子目录。在 BACKING_UP 和 REPLACING 阶段预置真实备份，中断后验证拒绝恢复、保留事务和外侧哨兵，恢复原指向后可重复恢复。重下传入根外同名目标时直接拒绝。旧版事务单列兼容测试。
 
-- [ ] **验收 W2-03**　在隔离目录创建 Windows junction，分别在启动前及替换中断后改变指向，外侧受管同名图片不变，恢复原路径后可重试。
+**已实现**　[归档与重下安装](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveInstaller.kt#L93) 保留原目标父路径检查。在建工作目录、暂存、移动和提交前分阶段复核路径。新事务持久化工作路径、真实根路径和 gid。[启动恢复](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/archive/ArchiveRecovery.kt#L119) 核对当前配置、事务根路径、目录归属及工作目录、old、new。旧记录缺少历史依据，仅在明确提供配置根、原目标直接位于该根下且根路径未重定向时恢复。失败保留事务与备份，恢复原指向后再次启动即可重试。
+
+- [x] **验收 W2-03**　在隔离目录创建 Windows junction，分别在启动前及替换中断后改变指向，外侧受管同名图片不变，恢复原路径后可重试。
 
 <a id="batch-2"></a>
 
@@ -805,7 +817,7 @@
 git status --short
 git diff f2bfebea..HEAD -- core desktop
 git diff HEAD -- core desktop
-.\gradlew.bat :desktop:test --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*GalleryDirectoryTest" --tests "*RedownloadTest" --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
 .\gradlew.bat :core:test --tests "*SpiderDenTest" --tests "*DownloadEngineTest" --tests "*SpiderQueenTest" --configure-on-demand
 .\gradlew.bat :core:test --rerun :desktop:test --rerun --configure-on-demand
 git diff --check
@@ -820,4 +832,5 @@ git diff --check
 
 | 编号 | 修复提交 | 修复前证据 | 验收测试与结果 | Windows 实测、剩余风险或决定 |
 |---|---|---|---|---|
-| 待填写 | — | — | — | — |
+| W2-01 | 工作区，待提交 | 修复前三项回归失败，两个 gid 均能登记，导入未跳过非法或冲突项，旧库越界与重复映射未被拦截 | GalleryDirectoryTest、SpiderMetadataTest、RedownloadTest 通过 | 实测顶层及嵌套 junction，两个 SpiderQueen 页面任务均报告失败并结束，外侧文件保留 |
+| W2-03 | 工作区，待提交 | 旧代码仅检查符号链接，事务未保存历史真实根，依据代码审查 | ArchiveInstallerTest、ArchiveRecoveryTest、RedownloadTest 通过 | BACKING_UP、REPLACING 预置真实备份，配置变化或原路径改指向时拒绝恢复。还原后重复恢复成功，另测工作目录、old、new 联接和旧表升级 |

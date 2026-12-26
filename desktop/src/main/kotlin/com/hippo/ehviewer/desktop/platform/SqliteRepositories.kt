@@ -38,12 +38,23 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     val databaseFile: Path = file
     private val connection: Connection
+    private val owners: GalleryOwners
     private val lock = Any()
 
     init {
         file.parent?.let { Files.createDirectories(it) }
         Class.forName("org.sqlite.JDBC")
         connection = DriverManager.getConnection("jdbc:sqlite:$file")
+        owners = GalleryOwners(connection)
+        connection.initializeResource {
+            inTransaction {
+                createSchema()
+                owners.migrate()
+            }
+        }
+    }
+
+    private fun createSchema() {
         connection.createStatement().use { statement ->
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS downloads (gid INTEGER PRIMARY KEY, time INTEGER, data TEXT NOT NULL)")
             statement.executeUpdate("CREATE TABLE IF NOT EXISTS download_labels (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT UNIQUE, time INTEGER, data TEXT NOT NULL)")
@@ -87,14 +98,17 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
 
     // The desktop supports one archive at a time. Never overwrite an unresolved install.
     internal fun beginInstall(journal: ArchiveJournal) {
-        execute("INSERT INTO archive_install VALUES(1, ?, ?, ?)", journal.work.toString(), journal.taskId, journal.phase.name)
+        execute("INSERT INTO archive_install(slot,work,task,phase,real_root,gallery_gid) VALUES(1, ?, ?, ?, ?, ?)",
+            journal.work.toString(), journal.taskId, journal.phase.name,
+            (journal.realRoot ?: journal.target.parent.toRealPath()).toString(), journal.gid)
     }
 
     internal fun pendingInstall(): ArchiveJournal? = synchronized(lock) {
         connection.createStatement().use { statement ->
-            statement.executeQuery("SELECT work, task, phase FROM archive_install WHERE slot=1").use { rows ->
+            statement.executeQuery("SELECT work, task, phase, real_root, gallery_gid FROM archive_install WHERE slot=1").use { rows ->
                 if (!rows.next()) null else ArchiveJournal(
                     Path.of(rows.getString(1)), rows.getLong(2), InstallPhase.valueOf(rows.getString(3)),
+                    rows.getString(4)?.let { Path.of(it) }, rows.getLong(5).takeUnless { rows.wasNull() },
                 )
             }
         }
@@ -225,7 +239,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         }
 
         override fun getDirname(gid: Long): String? = synchronized(lock) {
-            connection.prepareStatement("SELECT dirname FROM download_dirname WHERE gid = ?").use { ps ->
+            connection.prepareStatement("SELECT coalesce(dirname, '') FROM download_dirname WHERE gid = ?").use { ps ->
                 ps.setLong(1, gid)
                 ps.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
             }
@@ -234,7 +248,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun getDirnames(): Map<Long, String> = synchronized(lock) {
             val result = HashMap<Long, String>()
             connection.createStatement().use { statement ->
-                statement.executeQuery("SELECT gid, dirname FROM download_dirname").use { rs ->
+                statement.executeQuery("SELECT gid, coalesce(dirname, '') FROM download_dirname").use { rs ->
                     while (rs.next()) {
                         result[rs.getLong(1)] = rs.getString(2)
                     }
@@ -243,11 +257,16 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             result
         }
 
-        override fun putDirname(gid: Long, dirname: String) {
+        override fun resolveDirname(gid: Long, fallback: String?): String? = synchronized(lock) {
+            owners.resolve(gid, getDirname(gid), library().get(gid), fallback)
+        }
+
+        override fun putDirname(gid: Long, dirname: String) = writeWithOwnership {
+            owners.resolve(gid, dirname, library().get(gid))
             execute(
-                "INSERT INTO download_dirname(gid, dirname) VALUES(?, ?) " +
-                    "ON CONFLICT(gid) DO UPDATE SET dirname = excluded.dirname",
-                gid, dirname
+                "INSERT INTO download_dirname(gid, dirname, dir_key) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET dirname = excluded.dirname, dir_key = excluded.dir_key",
+                gid, dirname, owners.key(dirname)
             )
         }
     }
@@ -393,10 +412,16 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                 continue
             }
             val existing = library().get(info.gid)
+            val resolved = try {
+                owners.resolve(info.gid, dirnames[info.gid], existing)
+            } catch (e: GalleryDirectoryException) {
+                org.slf4j.LoggerFactory.getLogger(javaClass).warn("跳过画廊 {} 同步，{}", info.gid, e.message)
+                continue
+            }
             if (existing != null) {
                 var changed = false
-                if (existing.sourcePath == null) {
-                    existing.sourcePath = dirnames[info.gid]
+                if (existing.sourceType == LibraryItem.SOURCE_DOWNLOAD && existing.sourcePath == null && resolved != null) {
+                    existing.sourcePath = resolved
                     existing.downloadDirname = existing.sourcePath
                     changed = true
                 }
@@ -429,7 +454,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                 pages = knownPages
                 total = knownPages
                 sourceType = LibraryItem.SOURCE_DOWNLOAD
-                sourcePath = dirnames[info.gid]
+                sourcePath = resolved
                 downloadDirname = sourcePath
                 label = info.label
                 addedTime = info.time
@@ -446,6 +471,11 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
     internal fun replaceLibraryLabel(old: String, label: String?) =
         execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE json_extract(data, '$.label') = ?", label, old)
 
+    // Import and archive commits already hold the transaction and the same reentrant lock.
+    private fun writeWithOwnership(write: () -> Unit) = synchronized(lock) {
+        if (connection.autoCommit) inTransaction(write) else write()
+    }
+
     private inner class LibraryRepo : LibraryRepository {
         override fun getAll(): List<LibraryItem> =
             queryAll("SELECT data FROM library", LibraryItem::class.java)
@@ -454,11 +484,14 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun get(gid: Long): LibraryItem? =
             queryOne("SELECT data FROM library WHERE gid = ?", gid, LibraryItem::class.java)
 
-        override fun upsert(item: LibraryItem) {
+        override fun upsert(item: LibraryItem) = writeWithOwnership {
+            val keys = owners.libraryKeys(item)
+            if (keys.isNotEmpty()) owners.resolve(item.gid, downloads().getDirname(item.gid), item)
             execute(
-                "INSERT INTO library(gid, time, data) VALUES(?, ?, ?) " +
-                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data",
-                item.gid, item.addedTime, JSON.toJSONString(item)
+                "INSERT INTO library(gid, time, data, dir_key, source_key) VALUES(?, ?, ?, ?, ?) " +
+                    "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data, " +
+                    "dir_key = excluded.dir_key, source_key = excluded.source_key",
+                item.gid, item.addedTime, JSON.toJSONString(item), keys.getOrNull(0), keys.getOrNull(1)
             )
         }
 

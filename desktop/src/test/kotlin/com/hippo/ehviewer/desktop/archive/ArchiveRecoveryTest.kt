@@ -2,6 +2,7 @@ package com.hippo.ehviewer.desktop.archive
 
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.withDirectoryLink
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
@@ -45,6 +46,75 @@ class ArchiveRecoveryTest {
         names.forEach { Files.move(target.resolve(it), entry.backup.resolve(it)) }
         advance(InstallPhase.REPLACING)
         names.take(count).forEach { Files.move(entry.staged.resolve(it), target.resolve(it)) }
+    }
+
+    @Test fun redirectedTargetWorkOrBackupRetainsOriginalsForRetry() {
+        replace(1)
+        SqliteRepositories(database).use { repos ->
+            for (dir in listOf(target, work, entry.backup, entry.staged)) {
+                val relocated = Files.move(dir, config.resolve("relocated"))
+                try {
+                    withDirectoryLink(dir, relocated) {
+                        assertThrows(IOException::class.java) { recoverArchiveInstall(repos, config) }
+                        assertEquals(InstallPhase.REPLACING, repos.pendingInstall()?.phase)
+                        assertEquals("old-${names.first()}", Files.readString(entry.backup.resolve(names.first())))
+                        assertEquals("new-${names.first()}", Files.readString(target.resolve(names.first())))
+                    }
+                } finally { Files.move(relocated, dir) }
+            }
+        }
+        verifyRestart()
+    }
+
+    @Test fun rootChangedDuringBackupOrReplacement() {
+        for (phase in listOf(InstallPhase.BACKING_UP, InstallPhase.REPLACING)) {
+            val root = Files.createDirectory(config.resolve(phase.name))
+            val gallery = Files.createDirectory(root.resolve("pictures"))
+            val record = ArchiveJournal(gallery.resolve(".eh-redownload-${UUID.randomUUID()}"), 1L)
+            val db = config.resolve("$phase.db")
+            val file = gallery.resolve("00000001.jpg")
+            val saved = Files.createDirectories(record.backup).resolve(file.fileName)
+            val staged = Files.createDirectories(record.staged).resolve(file.fileName)
+            Files.writeString(saved, "original")
+            Files.writeString(staged, "new")
+            record.writePlan(listOf(file), listOf(staged))
+            if (phase == InstallPhase.REPLACING) Files.move(staged, file)
+            SqliteRepositories(db).use { it.beginInstall(record.copy(phase = phase)) }
+            val moved = Files.move(root, config.resolve("elsewhere"))
+            try {
+                withDirectoryLink(root, moved) {
+                    SqliteRepositories(db).use { repos ->
+                        assertThrows(IOException::class.java) { recoverArchiveInstall(repos, moved) }
+                        assertThrows(IOException::class.java) { recoverArchiveInstall(repos, root) }
+                        assertEquals(phase, repos.pendingInstall()?.phase)
+                        assertEquals("original", Files.readString(saved))
+                        assertEquals("new", Files.readString(if (phase == InstallPhase.REPLACING) file else staged))
+                    }
+                }
+            } finally { Files.move(moved, root) }
+            SqliteRepositories(db).use { repos ->
+                repeat(2) { recoverArchiveInstall(repos, root) }
+                assertNull(repos.pendingInstall())
+                assertEquals("original", Files.readString(file))
+            }
+        }
+    }
+
+    @Test fun legacyJournalRequiresConfiguredRoot() {
+        replace(1)
+        java.sql.DriverManager.getConnection("jdbc:sqlite:$database").use { db ->
+            db.createStatement().use {
+                it.execute("ALTER TABLE archive_install DROP COLUMN real_root")
+                it.execute("ALTER TABLE archive_install DROP COLUMN gallery_gid")
+            }
+        }
+        SqliteRepositories(database).use { repos ->
+            assertThrows(IOException::class.java) { recoverArchiveInstall(repos) }
+            assertThrows(IOException::class.java) { recoverArchiveInstall(repos, target) }
+            assertNotNull(repos.pendingInstall())
+            recoverArchiveInstall(repos, config)
+        }
+        verifyRestart()
     }
 
     private fun verifyRestart(committed: Boolean = false) {

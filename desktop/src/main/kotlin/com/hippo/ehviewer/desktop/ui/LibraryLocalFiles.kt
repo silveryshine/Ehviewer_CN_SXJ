@@ -2,12 +2,24 @@ package com.hippo.ehviewer.desktop.ui
 
 import com.hippo.ehviewer.dao.LibraryItem
 import com.hippo.ehviewer.core.platform.StorageRef
+import com.hippo.ehviewer.core.platform.Storage
+import com.hippo.ehviewer.desktop.platform.NioStorageRef
+import com.hippo.ehviewer.spider.SpiderDen
 
 /**
- * 本地下载页号的纯逻辑部分，便于单元测试。
+ * 本地库下载目录访问和页号识别。
  * 文件名规则与 SpiderDen.generateImageFilename/findImageFile 保持一致。
  */
 internal object LibraryLocalFiles {
+    fun downloadFiles(dir: StorageRef): List<StorageRef> =
+        dir.children().orEmpty().filterNot { it.isDirectory }.sortedBy { it.name() }
+
+    fun deleteDownload(storage: Storage, item: LibraryItem) {
+        require(item.sourceType == LibraryItem.SOURCE_DOWNLOAD)
+        val dir = SpiderDen.getExistingGalleryDownloadDir(storage, item) ?: return
+        (dir as NioStorageRef).deleteGallery()
+    }
+
     private val PAGE_FILE_PATTERN = Regex(
         """^(\d{8})\.(jpe?g|png|gif|webp)$""",
         RegexOption.IGNORE_CASE,

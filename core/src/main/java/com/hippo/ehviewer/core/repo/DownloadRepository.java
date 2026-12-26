@@ -30,6 +30,12 @@ public interface DownloadRepository {
 
     String getDirname(long gid);
 
+    /** Include download-library aliases and fail on ambiguous ownership. */
+    default String resolveDirname(long gid, String fallback) {
+        String stored = getDirname(gid);
+        return stored != null ? stored : fallback;
+    }
+
     Map<Long, String> getDirnames();
 
     void putDirname(long gid, String dirname);

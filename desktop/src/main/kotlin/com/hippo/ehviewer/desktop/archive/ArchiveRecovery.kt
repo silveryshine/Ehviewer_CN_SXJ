@@ -2,6 +2,9 @@ package com.hippo.ehviewer.desktop.archive
 
 import com.alibaba.fastjson.JSON
 import com.hippo.ehviewer.desktop.platform.SqliteRepositories
+import com.hippo.ehviewer.desktop.platform.checkChild
+import com.hippo.ehviewer.desktop.platform.checkGalleryDirectory
+import com.hippo.ehviewer.desktop.platform.deleteCheckedTree
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -18,11 +21,26 @@ internal data class ArchiveJournal(
     val work: Path,
     val taskId: Long,
     val phase: InstallPhase = InstallPhase.EXTRACTING,
+    val realRoot: Path? = null,
+    val gid: Long? = null,
 ) {
     val target: Path get() = work.parent
     val backup: Path get() = work.resolve("old")
     val staged: Path get() = work.resolve("new")
     private val manifest: Path get() = work.resolve("transaction.json")
+
+    fun verify(root: Path) {
+        val expected = root.toAbsolutePath().normalize()
+        // Old journals lack a fingerprint. Only accept their configured, unredirected root.
+        checkGalleryDirectory(expected, target, realRoot ?: expected)
+        check(Files.isDirectory(target, NOFOLLOW_LINKS)) { "画廊目录不可用：$target" }
+        if (!Files.notExists(work, NOFOLLOW_LINKS)) {
+            checkChild(target, work, true)
+            for (dir in listOf(backup, staged)) {
+                if (!Files.notExists(dir, NOFOLLOW_LINKS)) checkChild(work, dir, true)
+            }
+        }
+    }
 
     fun writePlan(old: List<Path>, pages: List<Path>) {
         fun names(files: List<Path>) = files.map {
@@ -54,6 +72,7 @@ internal data class ArchiveJournal(
     // The plan is immutable. SQLite advances past EXTRACTING only after the file is closed.
     fun restore(repos: SqliteRepositories) {
         check(Files.isDirectory(backup, NOFOLLOW_LINKS) && Files.isDirectory(staged, NOFOLLOW_LINKS))
+        checkChild(work, manifest, false)
         val plan = JSON.parseObject(Files.readString(manifest))
         val legacy = !plan.containsKey("version")
         require(legacy || plan.getInteger("version") == 2) { "无法识别的归档事务版本" }
@@ -97,7 +116,7 @@ internal data class ArchiveJournal(
     }
 }
 
-internal fun recoverArchiveInstall(repos: SqliteRepositories) {
+internal fun recoverArchiveInstall(repos: SqliteRepositories, downloadRoot: Path? = null) {
     val entry = repos.pendingInstall() ?: return
     val work = entry.work
     try {
@@ -106,8 +125,9 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
         val prefix = if (redownload) ".eh-redownload-" else ".eh-archive-"
         val id = UUID.fromString(name.removePrefix(prefix))
         require(work.isAbsolute && work.normalize() == work && name == "$prefix$id")
-        check(Files.isDirectory(entry.target, NOFOLLOW_LINKS)) { "画廊目录不可用：${entry.target}" }
-        check(!Files.isSymbolicLink(work))
+        val root = downloadRoot ?: checkNotNull(entry.realRoot) { "旧事务需核实下载目录" }
+        entry.verify(root)
+        entry.gid?.let { repos.downloads().resolveDirname(it, entry.target.fileName.toString()) }
         when (entry.phase) {
             InstallPhase.BACKING_UP, InstallPhase.REPLACING, InstallPhase.RESTORING -> entry.restore(repos)
             InstallPhase.COMMITTED -> {
@@ -119,9 +139,7 @@ internal fun recoverArchiveInstall(repos: SqliteRepositories) {
             InstallPhase.EXTRACTING, InstallPhase.ROLLED_BACK -> Unit
         }
         if (!Files.notExists(work, NOFOLLOW_LINKS)) {
-            Files.walk(work).use { paths ->
-                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-            }
+            deleteCheckedTree(work) { entry.verify(root) }
         }
         repos.finishInstall(work)
     } catch (e: Exception) {

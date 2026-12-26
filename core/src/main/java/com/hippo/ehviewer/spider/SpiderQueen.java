@@ -349,7 +349,16 @@ public final class SpiderQueen implements AutoCloseable {
 
     private void downloadOne(int page, int total, DownloadListener listener,
                              AtomicInteger success, AtomicInteger failed) {
-        StorageRef existing = SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page);
+        StorageRef existing;
+        try {
+            existing = SpiderDen.findImageFile(mSpiderDen.getDownloadDir(), page);
+        } catch (Exception failure) {
+            if (!isCancelled()) {
+                failed.incrementAndGet();
+                listener.onPageFailure(page, total, failure);
+            }
+            return;
+        }
         if (isCancelled()) return;
         if (existing != null) {
             success.incrementAndGet();
