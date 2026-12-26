@@ -137,14 +137,16 @@ class SpiderMetadataTest {
                 val staged = Files.createDirectories(dir.resolve(".eh-redownload-${java.util.UUID.randomUUID()}/new"))
                 val page = Files.createTempFile(staged, ".00000001.webp-", ".part")
                 assertTrue(Files.isRegularFile(page))
-                val legacy = Files.createDirectory(root.resolve("123456-old gallery"))
-                repos.downloads().putDirname(gallery.gid, legacy.fileName.toString())
-                assertEquals(legacy, (SpiderDen.getGalleryDownloadDir(storage, gallery) as NioStorageRef).path)
-                assertEquals(legacy, (SpiderDen.getExistingGalleryDownloadDir(storage, gallery) as NioStorageRef).path)
+                // Seed a separate gallery. Ordinary writes must not remap the newly created one.
+                val legacyGallery = GalleryInfo().apply { gid = 123457; title = "new title" }
+                val legacy = Files.createDirectory(root.resolve("123457-old gallery"))
+                repos.downloads().putDirname(legacyGallery.gid, legacy.fileName.toString())
+                assertEquals(legacy, (SpiderDen.getGalleryDownloadDir(storage, legacyGallery) as NioStorageRef).path)
+                assertEquals(legacy, (SpiderDen.getExistingGalleryDownloadDir(storage, legacyGallery) as NioStorageRef).path)
                 org.junit.Assert.assertThrows(IllegalStateException::class.java) {
-                    repos.downloads().putDirname(gallery.gid, "123456-old\u0001title... ")
+                    repos.downloads().putDirname(legacyGallery.gid, "123457-old\u0001title... ")
                 }
-                assertEquals(legacy.fileName.toString(), repos.downloads().getDirname(gallery.gid))
+                assertEquals(legacy.fileName.toString(), repos.downloads().getDirname(legacyGallery.gid))
             } finally {
                 CoreRepositories.init(previous)
             }

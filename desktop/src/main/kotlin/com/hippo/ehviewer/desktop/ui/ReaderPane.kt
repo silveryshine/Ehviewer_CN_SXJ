@@ -389,6 +389,9 @@ fun ReaderPane(viewModel: MainViewModel) {
                 .background(Color(0x99000000))
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
+            viewModel.readerLibraryWarning?.let {
+                Text(it, color = Color(0xFFFFCC80), style = MaterialTheme.typography.bodySmall)
+            }
             val maxIndex = (state.pages.size - 1).coerceAtLeast(1)
             var sliderValue by remember(state.index) { mutableStateOf(state.index.toFloat()) }
             Slider(

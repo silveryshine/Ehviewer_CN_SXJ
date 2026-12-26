@@ -2,7 +2,7 @@
 
 **执行基线**　`f2bfebea`。该提交与一期完成时的 `23155b8d` 在 `core`、`desktop`、`app` 上没有代码差异。[一期修复计划](docs/desktop-history/WINDOWS_BUGFIX_PLAN.md) 保留历史记录。二期以 Windows 桌面版和共享核心为范围，Android 接收端仅作兼容性对照。
 
-**当前进度**　2 / 52 项完成，其中 P0 已完成 2 / 4。第一批 W2-01、W2-03 已提交于 `34316368`，补充修复在当前工作区。验收记录见[第一批](#batch-1)及文末。
+**当前进度**　2 / 52 项完成，其中 P0 已完成 2 / 4。第一批 W2-01、W2-03 已提交于 `34316368`，第一轮补充为 `8151f01c`。第二轮补充在当前工作区。验收记录见[第一批](#batch-1)及文末。
 
 ## 从哪里开始
 
@@ -46,12 +46,12 @@
 
 | 顺序 | 共享能力与关联问题 | 建立位置及复用要求 | 跨入口验收 |
 |---:|---|---|---|
-| 1 | 统一画廊目录解析与归属管理<br>W2-01、03、04、05、14 | 第一批已建立 `GalleryOwners`、`SpiderDen`、`NioStorage` 以及安装与恢复共用的路径校验。后续删除、协调和根目录切换复用同一目录身份。读扫描按目录批量核对，发布与删除重新核对。 | 导入、阅读、写入、扫描、恢复和删除对冲突或重定向作出相同拒绝。区分目录缺失、不可访问和记录损坏。 |
+| 1 | 统一画廊目录解析与归属管理<br>W2-01、03、04、05、14 | 第一批已建立 `GalleryOwners`、`SpiderDen`、`NioStorage` 以及安装与恢复共用的路径校验。普通写入统一走 `GalleryOwners.validateChange`。后续删除、协调和根目录切换复用同一目录身份。读扫描按目录批量核对，发布与删除重新核对。 | 导入、阅读、写入、扫描、恢复和删除对冲突或重定向作出相同拒绝。区分目录缺失、不可访问和记录损坏。 |
 | 2 | 统一画廊级写入、替换、删除协调<br>W2-04、05、06、07、08、27 | 第二批从 W2-04 建立同一 gid 的操作协调，覆盖普通下载、补全、重下、归档、删除和恢复。明确与全局安装事务槽的获取顺序。提交后统一更新任务、库、扫描缓存和阅读引用。 | 阻塞旧写入后请求替换或删除，验证等待、拒绝和失败重试均保留备份，旧回调不能写回。 |
 | 3 | 统一归档任务状态与错误分类<br>W2-02、15、16、19 | W2-02 先绑定请求、画廊和表单。第三批沿用 `ArchiveTaskController` 管理状态变化，明确可重试、需重新下载、取消和待清理分别保留哪些 ZIP、记录和操作。 | 同一请求乱序、暂停重启、416、事务槽忙和文件占用均按分类恢复。界面不自行决定删除文件。 |
 | 4 | 统一应用生命周期和资源关闭<br>W2-09、10、11、12、13、23 | 第四批先明确阅读会话、应用任务和平台资源各自的所有者。复用停止接单、取消并等待、保存、关闭的顺序。启动先恢复安装再恢复队列。 | 离开页面、无托盘关闭、正常退出和迁移分别验证句柄释放、旧库停写及重启结果。 |
 | 5 | 统一数据库事务及初始化异常处理<br>W2-36、39、41、42 | 第五批复用 `initializeResource` 和仓储事务逻辑，统一初始化失败释放、回滚异常保留和连接失效处理。导入协调活动任务，导出使用一致快照。 | 注入建表、提交、回滚和关闭失败。核对原异常及附加异常、连接状态和快照一致性。 |
-| 6 | 统一异步请求与 UI 状态发布<br>W2-02、22、24、46、47、48、49 | W2-02 复用 `LatestRequest`，阅读准备由 `ReaderSession.prepare` 管理。第六批按页面或会话判断结果归属，IO 处理数据，Swing 发布状态，取消不显示为错误。 | 覆盖同 gid 重开、切换、迟到成功和失败、重试与输入状态变化。只有当前请求能结束加载并更新界面。 |
+| 6 | 统一异步请求与 UI 状态发布<br>W2-02、22、24、46、47、48、49 | W2-02 复用 `LatestRequest`，阅读准备由 `ReaderSession.prepare` 管理，本地库后台读写用 `launchLibraryOperation`。第六批按页面或会话判断结果归属，IO 处理数据，Swing 发布状态，取消不显示为错误。 | 覆盖同 gid 重开、切换、迟到成功和失败、重试与输入状态变化。只有当前请求能结束加载并更新界面。 |
 
 **每批交付检查**　记录共用入口、接入的调用链及尚未迁移的路径。至少用两个调用入口验证同一规则，覆盖一条异常或并发路径。涉及大量文件时同时记录实际调用次数与查询计划。新增局部判断需说明为何仅适用于该入口。未覆盖的验收项继续保留原编号。
 
@@ -95,9 +95,9 @@
 
 **首轮回归（`34316368`）**　Windows，JDK 21，Gradle 9.6.0 离线重跑。core 90 项通过，desktop 229 项通过，两模块各 0 失败、0 跳过。新增 10 项，包含真实 Windows 目录联接和旧表迁移。未手动操作图形界面。
 
-### 第一批补充核验
+### 第一批第一轮补充核验
 
-**补充回归**　当前工作区新增 6 项。Windows 上离线重跑 core 90 项、desktop 235 项，共 325 项通过，两模块均为 0 失败、0 跳过。真实目录联接和 Swing 回调已经自动化验证，未手动操作图形界面。
+**补充回归**　`8151f01c` 新增 6 项。Windows 上离线重跑 core 90 项、desktop 235 项，共 325 项通过，两模块均为 0 失败、0 跳过。真实目录联接和 Swing 回调已经自动化验证，未手动操作图形界面。
 
 | 问题 | 本轮实现与验证 |
 |---|---|
@@ -106,6 +106,22 @@
 | 单条重下错误不可见 | 入队统一在暂停旧任务前核对映射。下载页重下复用 `launchDirectoryAction`，失败刷新列表并在下载页展示。阻塞下载后注入坏映射，修复前任务变成暂停，修复后继续下载并完成。 |
 | 旧库损坏行阻塞升级 | 迁移分别检查两列，复用 `decodeLibraryRow` 隔离坏 JSON、空对象和编号不符的行。本地库返回正常项与异常 gid，保留原文，拒绝同步覆盖。完整旧表和仅有 dir_key 的旧表均验证重复打开。无法从损坏 JSON 还原的路径不会凭空登记。 |
 | 逐文件重复查库 | 本地库检查和阅读器枚举共享 `NioStorageRef.inspectFiles`。只读扫描开始和返回前核对归属，逐项检查链接与路径，读取页内容前复核文件。显式补全不复用完整性结果。分辨率优先探测已知存在的页。 |
+
+### 第一批第二轮补充核验
+
+**回归结果**　Windows 上离线重跑 core 90 项、desktop 240 项，共 330 项通过，两模块均为 0 失败、0 跳过。本轮新增 5 项，已验证真实 SQLite 写入及 Swing 回调，未手动操作图形界面。
+
+**目录归属变更**　修复前，只有本地库记录的 gid 可以通过 upsert 把 OldDir 改为 NewDir，只有下载映射的 gid 也能直接改名。两个新增用例在修复前均失败。[GalleryOwners.validateChange](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/GalleryOwners.kt#L114) 现在同时检查旧归属与拟写入的映射、库字段。[下载映射](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt#L264) 与[库条目](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt#L532) 在同一写事务内执行这套规则。
+
+- 允许首次登记、同目录重复登记、大小写别名和补齐一致的缺失字段。拒绝隐式改名、清空最后一个归属键或把已占用下载目录的 gid 改成归档来源。被拒后旧记录保持不变，其他 gid 仍无法认领该目录。
+- Android 文件优先导入遇到冲突目录也跳过并计数，其他合法记录照常导入。显式移出库的语义保留。未来如需迁移目录，应在独立迁移流程中协调文件、映射和回滚，不通过普通 upsert 解锁。
+- 原有扫描测试改用独立 SQLite 连接模拟外部改写，仍验证扫描返回前的第二次归属复核。历史目录测试改为预置另一画廊的合法映射。
+
+**后台操作与异常**　[launchLibraryOperation](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/LibraryOperations.kt) 覆盖本地归档登记、阅读进度保存、详情刷新。操作在 IO 线程执行，取消继续传播，失败保留日志，只有仍有效的页面请求才在 Swing 接收成功或失败。离开页面不会取消已提交的写入。阅读器显示独立警告，详情页保留原有数据并提示刷新失败。
+
+[saveLibraryProgress](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/platform/SqliteRepositories.kt#L472) 统一保护直接仓储调用与阅读器进度写入。先验证原 JSON 和 gid，阅读器还校验归档与下载来源，再按时间戳更新。归档登记失败时不能用其进度改写同 gid 下载记录。W2-25 仍负责不同归档的路径散列碰撞、异步登记时序及标签保留。
+
+**保留的异常约定**　SpiderQueen.setDetail 读取时发现目录归属或重定向异常，继续传给阅读准备或下载任务的失败处理。可选元数据写入失败仍记录警告并保留待写内容。
 
 **范围边界**　应用在访问前和关键写入点复核路径。外部进程在校验和系统调用之间瞬时替换路径的风险仍存在。同一合法目录内下载、替换和删除的全程互斥归 W2-04。此次建表迁移也补上主库初始化失败时的连接关闭，W2-41 仍需覆盖平台其余资源和故障注入。
 
@@ -848,7 +864,7 @@
 git status --short
 git diff f2bfebea..HEAD -- core desktop
 git diff HEAD -- core desktop
-.\gradlew.bat :desktop:test --tests "*ReaderSessionTest" --tests "*GalleryDirectoryTest" --tests "*RedownloadTest" --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*LibraryOperationsTest" --tests "*ReaderSessionTest" --tests "*GalleryDirectoryTest" --tests "*RedownloadTest" --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
 .\gradlew.bat :core:test --tests "*SpiderDenTest" --tests "*DownloadEngineTest" --tests "*SpiderQueenTest" --configure-on-demand
 .\gradlew.bat :core:test --rerun :desktop:test --rerun --configure-on-demand
 git diff --check
@@ -863,6 +879,7 @@ git diff --check
 
 | 编号 | 修复提交 | 修复前证据 | 验收测试与结果 | Windows 实测、剩余风险或决定 |
 |---|---|---|---|---|
-| W2-01 补充 | 工作区，待提交 | 重下被拒后旧任务暂停，元数据守卫异常逃逸，旧库坏 JSON 阻断启动，多次属性访问重复查库 | RedownloadTest、ReaderSessionTest、GalleryDirectoryTest 新增 6 项通过 | 实测在线新目录联接、元数据联接、迟到错误、活动下载、部分迁移表和 256 页扫描。W2-24 保留界面复验 |
+| W2-01 第二轮补充 | 工作区，待提交 | 普通更新可丢弃旧归属，归档登记、进度和详情读取异常可能逃逸 | GalleryDirectoryTest、LibraryOperationsTest 新增 5 项通过 | 覆盖文件优先导入、损坏行原文保留、跨来源进度、迟到回调和取消。未手动操作图形界面 |
+| W2-01 第一轮补充 | `8151f01c` | 重下被拒后旧任务暂停，元数据守卫异常逃逸，旧库坏 JSON 阻断启动，多次属性访问重复查库 | RedownloadTest、ReaderSessionTest、GalleryDirectoryTest 新增 6 项通过 | 实测在线新目录联接、元数据联接、迟到错误、活动下载、部分迁移表和 256 页扫描。W2-24 保留界面复验 |
 | W2-01 | `34316368` | 修复前三项回归失败，两个 gid 均能登记，导入未跳过非法或冲突项，旧库越界与重复映射未被拦截 | GalleryDirectoryTest、SpiderMetadataTest、RedownloadTest 通过 | 实测顶层及嵌套 junction，两个 SpiderQueen 页面任务均报告失败并结束，外侧文件保留 |
 | W2-03 | `34316368` | 旧代码仅检查符号链接，事务未保存历史真实根，依据代码审查 | ArchiveInstallerTest、ArchiveRecoveryTest、RedownloadTest 通过 | BACKING_UP、REPLACING 预置真实备份，配置变化或原路径改指向时拒绝恢复。还原后重复恢复成功，另测工作目录、old、new 联接和旧表升级 |

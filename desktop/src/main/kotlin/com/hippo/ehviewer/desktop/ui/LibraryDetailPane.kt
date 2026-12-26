@@ -62,6 +62,9 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
             Spacer(Modifier.weight(1f))
         }
 
+        viewModel.libraryDetailError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+        }
         Text(
             item.title ?: "(无标题)",
             style = MaterialTheme.typography.headlineSmall,

@@ -156,7 +156,12 @@ class GalleryDirectoryTest {
             }
             assertThrows(IllegalStateException::class.java) {
                 LibraryLocalFiles.scan(dir) {
-                    repos.downloads().putDirname(1, "new")
+                    // Simulate an out-of-process change, bypassing the ordinary write guard.
+                    DriverManager.getConnection("jdbc:sqlite:$db").use { conn ->
+                        conn.createStatement().use {
+                            it.execute("UPDATE download_dirname SET dirname='new',dir_key='NEW' WHERE gid=1")
+                        }
+                    }
                     emptySet()
                 }
             }
@@ -194,6 +199,45 @@ class GalleryDirectoryTest {
                     assertEquals(0, hits)
                 }
             }
+        }
+    }
+
+    @Test fun libraryUpdatesCannotReleaseOrTransferDirectory() {
+        SqliteRepositories(db).use { repos ->
+            val item = LibraryItem(1).apply { sourcePath = "OldDir" }
+            repos.library().upsert(item)
+            for (replacement in listOf(
+                LibraryItem(1).apply { sourcePath = "NewDir" },
+                LibraryItem(1),
+                LibraryItem(1).apply { sourceType = LibraryItem.SOURCE_ZIP; sourcePath = "other.zip" },
+            )) {
+                assertThrows(GalleryDirectoryException::class.java) { repos.library().upsert(replacement) }
+                assertEquals("OldDir", repos.library().get(1).sourcePath)
+                assertThrows(GalleryDirectoryException::class.java) { repos.downloads().putDirname(2, "olddir") }
+            }
+            item.downloadDirname = "olddir"
+            item.label = "new label"
+            repos.library().upsert(item)
+            repos.downloads().putDirname(1, "OldDir")
+            assertEquals("new label", repos.library().get(1).label)
+        }
+    }
+
+    @Test fun ordinaryWriteAndFileWinsCannotRemapExistingDownload() {
+        val android = root.resolve("input.db")
+        DriverManager.getConnection("jdbc:sqlite:$android").use { conn ->
+            conn.createStatement().use {
+                it.execute("CREATE TABLE DOWNLOAD_DIRNAME (GID INTEGER PRIMARY KEY, DIRNAME TEXT)")
+                it.execute("INSERT INTO DOWNLOAD_DIRNAME VALUES(1,'new'),(2,'OLD'),(3,'fresh')")
+            }
+        }
+        SqliteRepositories(db).use { repos ->
+            repos.downloads().putDirname(1, "old")
+            repos.downloads().putDirname(1, "old")
+            assertThrows(GalleryDirectoryException::class.java) { repos.downloads().putDirname(1, "new") }
+            val imported = AndroidDbImporter(repos, android).importFromAndroid(AndroidDbImporter.ConflictPolicy.FILE_WINS)
+            assertEquals(2, imported.skipped)
+            assertEquals(mapOf(1L to "old", 3L to "fresh"), repos.downloads().getDirnames())
         }
     }
 

@@ -396,6 +396,10 @@ class MainViewModel {
     var libraryDetailItem by mutableStateOf<LibraryItem?>(null)
         private set
 
+    var libraryDetailError by mutableStateOf<String?>(null)
+        private set
+    private var libraryDetailRequestId = 0L
+
     var libraryDetailBackRoute: Route = Route.Library
 
     var downloadResolutions by mutableStateOf<Map<Long, String>>(emptyMap())
@@ -444,7 +448,11 @@ class MainViewModel {
     private var progressSaveJob: Job? = null
     private var lastProgressTime = 0L
 
+    var readerLibraryWarning by mutableStateOf<String?>(null)
+        private set
+
     private fun resetReader() {
+        readerLibraryWarning = null
         readerState?.session?.close()
         readerState = null
         readerPageBitmaps.clear()
@@ -1711,7 +1719,11 @@ class MainViewModel {
             lastReadTime = System.currentTimeMillis()
             lastPage = saved
         }
-        scope.launch(Dispatchers.IO) {
+        scope.launchLibraryOperation(
+            "保存归档到本地库", info.gid,
+            isCurrent = { route is Route.Reader && readerState?.session === session },
+            onFailure = { readerLibraryWarning = it },
+        ) {
             DesktopBootstrap.get().repositories.library().upsert(libraryItem)
         }
         logger.info("archive opened: path={}, pages={}, index={}", path, pages.size, saved)
@@ -1840,17 +1852,17 @@ class MainViewModel {
         // Timestamp the navigation event before IO dispatch, including multiple turns in one millisecond.
         val readTime = maxOf(System.currentTimeMillis(), lastProgressTime + 1)
         lastProgressTime = readTime
-        scope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                val library = DesktopBootstrap.get().repositories.library()
-                library.updateProgress(gid, index, readTime)
-                library.get(gid)
-            }
-            if (updated != null) {
-                withContext(Dispatchers.Swing) {
-                    updateLibraryRows { it.withProgress(updated) }
-                }
-            }
+        scope.launchLibraryOperation(
+            "保存本地库阅读进度", gid,
+            isCurrent = {
+                route is Route.Reader && readerState?.session === state.session && lastProgressTime == readTime
+            },
+            onFailure = { readerLibraryWarning = it },
+            onSuccess = { updated: LibraryItem? ->
+                if (updated != null) updateLibraryRows { it.withProgress(updated) }
+            },
+        ) {
+            DesktopBootstrap.get().repositories.saveLibraryProgress(gid, index, readTime, state.archive)
         }
         if (state.session.archiveProgressKey != null) {
             return
@@ -2450,17 +2462,17 @@ class MainViewModel {
         libraryDetailBackRoute = route
         libraryDetailItem = item
         route = Route.LibraryDetail(item.gid)
-        scope.launch {
-            val fresh = withContext(Dispatchers.IO) {
-                DesktopBootstrap.get().repositories.library().get(item.gid)
-            }
-            if (fresh != null) {
-                withContext(Dispatchers.Swing) {
-                    if (route == Route.LibraryDetail(item.gid) && libraryDetailItem === item) {
-                        libraryDetailItem = fresh
-                    }
-                }
-            }
+        libraryDetailError = null
+        val request = ++libraryDetailRequestId
+        scope.launchLibraryOperation(
+            "刷新本地库详情", item.gid,
+            isCurrent = {
+                request == libraryDetailRequestId && route == Route.LibraryDetail(item.gid) && libraryDetailItem === item
+            },
+            onFailure = { libraryDetailError = it },
+            onSuccess = { fresh: LibraryItem? -> if (fresh != null) libraryDetailItem = fresh },
+        ) {
+            DesktopBootstrap.get().repositories.library().get(item.gid)
         }
     }
 

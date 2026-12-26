@@ -261,8 +261,8 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             owners.resolve(gid, getDirname(gid), library().get(gid), fallback)
         }
 
-        override fun putDirname(gid: Long, dirname: String) = writeWithOwnership {
-            owners.resolve(gid, dirname, library().get(gid))
+        override fun putDirname(gid: Long, dirname: String) = withWriteTransaction {
+            owners.validateChange(gid, getDirname(gid), library().get(gid), mapping = dirname)
             execute(
                 "INSERT INTO download_dirname(gid, dirname, dir_key) VALUES(?, ?, ?) " +
                     "ON CONFLICT(gid) DO UPDATE SET dirname = excluded.dirname, dir_key = excluded.dir_key",
@@ -466,6 +466,26 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         }
     }
 
+    /** Check the original row and apply the conditional write in the same transaction.
+     * The core API supplies only a gid. The reader also knows the expected source.
+     */
+    internal fun saveLibraryProgress(gid: Long, page: Int, time: Long, archive: Boolean?): LibraryItem? =
+        withWriteTransaction {
+            val repo = library()
+            val current = repo.get(gid) ?: return@withWriteTransaction null
+            val isArchive = current.sourceType == LibraryItem.SOURCE_ZIP ||
+                current.sourceType == LibraryItem.SOURCE_SEVEN_ZIP
+            if (archive != null && archive != isArchive) {
+                throw GalleryDirectoryException("画廊 $gid 的本地库来源不符")
+            }
+            execute(
+                "UPDATE library SET data = json_set(data, '$.lastPage', ?, '$.lastReadTime', ?) " +
+                    "WHERE gid = ? AND COALESCE(json_extract(data, '$.lastReadTime'), 0) <= ?",
+                page, time, gid, time
+            )
+            repo.get(gid)
+        }
+
     internal fun updateLibraryLabel(gid: Long, label: String?) =
         execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE gid = ?", label, gid)
 
@@ -473,7 +493,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         execute("UPDATE library SET data = json_set(data, '$.label', ?) WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.label') END = ?", label, old)
 
     // Import and archive commits already hold the transaction and the same reentrant lock.
-    private fun writeWithOwnership(write: () -> Unit) = synchronized(lock) {
+    private fun <T> withWriteTransaction(write: () -> T): T = synchronized(lock) {
         if (connection.autoCommit) inTransaction(write) else write()
     }
 
@@ -509,10 +529,10 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
             }
         }
 
-        override fun upsert(item: LibraryItem) = writeWithOwnership {
-            get(item.gid) // Refuse to overwrite an unreadable row.
-            val keys = owners.libraryKeys(item)
-            if (keys.isNotEmpty()) owners.resolve(item.gid, downloads().getDirname(item.gid), item)
+        override fun upsert(item: LibraryItem) = withWriteTransaction {
+            val keys = owners.validateChange(
+                item.gid, downloads().getDirname(item.gid), get(item.gid), item = item,
+            )
             execute(
                 "INSERT INTO library(gid, time, data, dir_key, source_key) VALUES(?, ?, ?, ?, ?) " +
                     "ON CONFLICT(gid) DO UPDATE SET time = excluded.time, data = excluded.data, " +
@@ -526,12 +546,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
         override fun clear() = execute("DELETE FROM library")
 
         override fun updateProgress(gid: Long, page: Int, time: Long) {
-            // One conditional UPDATE preserves concurrent edits and cannot recreate a deleted row.
-            execute(
-                "UPDATE library SET data = json_set(data, '$.lastPage', ?, '$.lastReadTime', ?) " +
-                    "WHERE gid = ? AND COALESCE(json_extract(data, '$.lastReadTime'), 0) <= ?",
-                page, time, gid, time
-            )
+            saveLibraryProgress(gid, page, time, archive = null)
         }
     }
 }

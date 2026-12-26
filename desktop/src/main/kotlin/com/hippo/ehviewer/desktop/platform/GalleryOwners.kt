@@ -111,5 +111,22 @@ internal class GalleryOwners(private val db: Connection) {
         return name
     }
 
-    fun libraryKeys(item: LibraryItem): List<String> = keys(item).map(::key)
+    /** Ordinary writes can fill a missing alias, but cannot migrate or abandon an owned directory. */
+    fun validateChange(
+        gid: Long,
+        previousMapping: String?,
+        previousItem: LibraryItem?,
+        mapping: String? = previousMapping,
+        item: LibraryItem? = previousItem,
+    ): List<String> {
+        val oldNames = listOfNotNull(previousMapping) + previousItem?.let(::keys).orEmpty()
+        val current = resolve(gid, mapping, item)
+        requireOwner(oldNames.all { it.equals(current, ignoreCase = true) }) {
+            "画廊 $gid 已登记目录，不能通过普通写入更换或清空目录"
+        }
+        requireOwner(current == null || item == null || item.sourceType == LibraryItem.SOURCE_DOWNLOAD) {
+            "画廊 $gid 的下载目录与本地归档冲突"
+        }
+        return item?.let(::keys).orEmpty().map(::key)
+    }
 }
