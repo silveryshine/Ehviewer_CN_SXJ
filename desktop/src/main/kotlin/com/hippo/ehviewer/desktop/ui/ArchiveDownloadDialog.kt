@@ -40,15 +40,21 @@ internal fun ArchiveStorageNotice(issue: ArchiveStorageIssue?, retry: () -> Unit
 
 @Composable
 fun ArchiveDownloadDialog(viewModel: MainViewModel) {
-    val state = viewModel.archiveUi ?: return
+    val dialog = viewModel.archiveDialog
+    val state = dialog.state ?: return
     val issue = viewModel.archiveStorageIssue.collectAsState().value
-    val task = viewModel.archiveTask.takeUnless { issue?.retry == ArchiveRetry.CLEANUP }
+    val globalTask = viewModel.archiveTask.takeUnless { issue?.retry == ArchiveRetry.CLEANUP }
+    val task = globalTask?.takeIf(state.request::matches)
+    val dismiss = { dialog.close(state.request) }
     AlertDialog(
-        onDismissRequest = viewModel::closeArchiveDialog,
+        onDismissRequest = dismiss,
         title = { Text("归档下载") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArchiveStorageNotice(issue, viewModel::retryArchiveStorage)
+                if (globalTask != null && task == null && !viewModel.canStartArchiveDownload) {
+                    Text("其他画廊的归档任务尚未结束，请在下载页管理。")
+                }
                 if (state.loading) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.width(20.dp).height(20.dp), strokeWidth = 2.dp)
@@ -59,17 +65,17 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                 state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 state.data?.let { data ->
                     if (viewModel.canStartArchiveDownload) {
-                        if (task?.status == ArchiveTaskStatus.FAILED) {
-                            Text("新下载将清除失败任务的临时文件。要续传原任务，请点下方的“继续”。")
+                        if (globalTask?.status == ArchiveTaskStatus.FAILED) {
+                            Text("新下载将清除失败任务的临时文件。要续传原任务，请在下载页继续。")
                         }
                         Text("原档：费用 ${data.originalCost ?: "?"} · ${data.originalSize ?: "?"}")
                         Button(
-                            onClick = { viewModel.startArchiveDownload(true) },
+                            onClick = { dialog.start(state, true) },
                             enabled = !data.originalUrl.isNullOrEmpty(),
                         ) { Text("下载原档") }
                         Text("重采样：费用 ${data.resampleCost ?: "?"} · ${data.resampleSize ?: "?"}")
                         Button(
-                            onClick = { viewModel.startArchiveDownload(false) },
+                            onClick = { dialog.start(state, false) },
                             enabled = !data.resampleUrl.isNullOrEmpty(),
                         ) { Text("下载重采样") }
                     }
@@ -99,26 +105,17 @@ fun ArchiveDownloadDialog(viewModel: MainViewModel) {
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = viewModel::cancelArchiveDownload) { Text("取消") }
                     }
-                } else if (!viewModel.canStartArchiveDownload && issue == null) {
+                } else if (!viewModel.canStartArchiveDownload && issue == null && globalTask == null) {
                     Text("正在结束上一个归档任务，请稍候…")
                 } else if (task?.status == ArchiveTaskStatus.CANCELLED) {
                     Text("已取消")
-                } else if (state.active || state.progress != null) {
-                    val progress = state.progress
-                    if (progress != null) {
-                        LinearProgressIndicator(
-                            progress = { progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-                    state.message?.let { Text(it) }
+                } else if (task?.status == ArchiveTaskStatus.DONE) {
+                    Text(task.message ?: "归档下载完成")
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = viewModel::closeArchiveDialog) { Text("关闭") }
+            TextButton(onClick = dismiss) { Text("关闭") }
         },
     )
 }

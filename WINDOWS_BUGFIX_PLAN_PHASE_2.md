@@ -2,11 +2,11 @@
 
 **执行基线**　`f2bfebea`。该提交与一期完成时的 `23155b8d` 在 `core`、`desktop`、`app` 上没有代码差异。[一期修复计划](docs/desktop-history/WINDOWS_BUGFIX_PLAN.md) 保留历史记录。二期以 Windows 桌面版和共享核心为范围，Android 接收端仅作兼容性对照。
 
-**当前进度**　2 / 52 项完成，其中 P0 已完成 2 / 4。第一批 W2-01、W2-03 已提交于 `34316368`，第一轮补充为 `8151f01c`。第二轮补充在当前工作区。验收记录见[第一批](#batch-1)及文末。
+**当前进度**　3 / 52 项完成，其中 P0 已完成 3 / 4。第一批 W2-01、W2-03 已提交于 `34316368`，第一轮补充为 `8151f01c`。第二轮补充为 `e5ddc54b`。第三批 [W2-02](#w2-02) 已提前完成，尚未提交。
 
 ## 从哪里开始
 
-**下一步做 W2-02 归档弹窗请求隔离**，随后做 W2-04 同画廊操作互斥。首轮四项 P0 的执行顺序如下。
+**下一步做 W2-04 同画廊操作互斥**，随后按第二批顺序继续 W2-05。首轮四项 P0 的执行顺序如下。
 
 | 步骤 | 工作 | 完成条件 |
 |---|---|---|
@@ -63,7 +63,7 @@
 |---:|---|---:|---|---|
 | 1 | [画廊目录解析与归属管理（已完成）](#batch-1) | 2 | W2-01 → W2-03 | 先统一目录身份，再把校验接入正常操作和恢复。 |
 | 2 | [同一画廊的写入、替换和删除](#batch-2) | 6 | W2-04 → W2-05 → W2-06 → W2-07 → W2-08 → W2-27 | 依赖第一批目录身份。W2-04 先建立互斥，再接入文件和状态更新。 |
-| 3 | [归档请求、续传与安装失败处理](#batch-3) | 5 | W2-02 → W2-15 → W2-16 → W2-19 → W2-20 | W2-02 独立提前。W2-16 接入第二批的操作权与全局事务槽。 |
+| 3 | [归档请求、续传与安装失败处理](#batch-3) | 5 | W2-02 → W2-15 → W2-16 → W2-19 → W2-20 | W2-02 已提前完成。W2-16 接入第二批的操作权与全局事务槽。 |
 | 4 | [会话、退出与数据目录迁移](#batch-4) | 7 | W2-23 → W2-11 → W2-10 → W2-09 → W2-13 → W2-12 → W2-14 | 先建立关闭和停写流程，再迁移与切换。启动恢复必须先于队列恢复。 |
 | 5 | [事务、初始化与 Android 数据交换](#batch-5) | 7 | W2-41 → W2-42 → W2-36 → W2-37 → W2-38 → W2-39 → W2-40 | 先统一失败处理。导入复用第一批归属登记和第二批写入协调。 |
 | 6 | [异步请求、界面状态与导航](#batch-6) | 6 | W2-47 → W2-24 → W2-22 → W2-46 → W2-48 → W2-49 | 复用 W2-02 的请求隔离和 W2-23 的会话退出规则。 |
@@ -255,7 +255,7 @@
 
 ## 第 3 批　归档请求、续传与安装失败处理
 
-1. **先独立修 W2-02。** 复用 LatestRequest 管理表单请求，将详情、请求代次和提交参数绑定。失败提示和进度也校验任务归属。弹窗关闭仅终止对应的表单请求，已提交的下载由任务控制器管理。
+1. **W2-02 已提前完成。** 复用 LatestRequest 管理表单请求，将详情、请求代次和提交参数绑定。失败提示和进度也校验任务归属。弹窗关闭仅终止对应的表单请求，已提交的下载由任务控制器管理。
 2. **按阶段决定是否保留 ZIP。** 将下载中、文件已完整、等待安装、安装中、已提交待清理区分开。针对 416、空间不足、占用、槽忙、坏包、取消和进程中断，逐项记录是否可续传、可重装、需恢复或允许清理。已提交的画廊不能再次安装。
 3. **隔离产品决策。** W2-19 的不明文件先保留，W2-20 先对照样本验证页序。未决定前不扩大清理范围，也不重排旧库。
 
@@ -265,7 +265,7 @@
 
 ### W2-02 · P0　关闭归档弹窗后旧响应可重开弹窗，或把 A 的表单交给 B 下载
 
-**确认**　G中3、D2　｜　[MainViewModel.kt#L1318](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt#L1318)、[MainViewModel.kt#L1357](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt#L1357)、[EhEngine.java#L986](core/src/main/java/com/hippo/ehviewer/client/EhEngine.java#L986)
+**确认**　G中3、D2　｜　[MainViewModel.kt#L1316](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt#L1316)、[MainViewModel.kt#L410](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/MainViewModel.kt#L410)、[EhEngine.java#L986](core/src/main/java/com/hippo/ehviewer/client/EhEngine.java#L986)
 
 **触发与影响**　请求返回只更新 archiveUi，启动下载却分别取 archiveDetail 和 archiveUi.data。先关 A 再开 B，最后返回的 A 可以覆盖 B，最终能否安装错图还取决于响应及页数。
 
@@ -273,7 +273,15 @@
 
 **补充验收**　用可控阻塞点让旧请求在取消后仍返回，覆盖迟到失败、同 gid 不同 token 重开、其他任务进度及实际提交参数。不要靠固定 sleep 推测回调顺序。
 
-- [ ] **验收 W2-02**　让 B 先成功，再交付 A 的成功和失败，覆盖页数相同、关闭后返回及同 gid 重开，断言实际提交的 URL、gid 和目标一致，过期请求不触发 POST。
+**已实现**　[ArchiveDialogController](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/ArchiveDialogController.kt) 复用 LatestRequest 和 ScopedHttpCalls。每次打开都生成独立的 ArchiveRequest，复制 gid、token、归档地址、页数及标题等字段。表单响应也复制为只读快照。关闭、切换详情或重开时取消旧 GET，迟到结果无法发布。按钮提交时校验当前状态对象，旧关闭事件按请求身份过滤。已提交的下载由 ArchiveTaskController 管理，关闭弹窗不会取消下载。
+
+**任务归属**　[弹窗](desktop/src/main/kotlin/com/hippo/ehviewer/desktop/ui/ArchiveDownloadDialog.kt) 按 gid、token 和归档地址筛选任务。其他任务只影响全局能否新建下载，进度、错误和控制按钮留在对应画廊或下载页。全局存储异常仍单独提示。
+
+**回归**　[ArchiveDialogControllerTest](desktop/src/test/kotlin/com/hippo/ehviewer/desktop/ui/ArchiveDialogControllerTest.kt) 新增 3 项，用阻塞点覆盖同页数跨画廊、同 gid 换 token、完全相同请求重开、迟到成功和失败、过期按钮和关闭、原档及重采样提交参数。用 OkHttp 拦截器验证关闭时 Call 被取消。断言到任务提交边界，未向真实站点 POST，未手动操作 UI。
+
+**环境**　当前账号无法访问原 Gradle 缓存，Wrapper 下载未完成。使用 JBR 25 的 javac、Kotlin 2.2.10 编译器、项目现有桌面依赖和 JUnit 4.13.2 直接编译运行。Windows 默认临时目录含 8.3 短路径，21 项既有归档恢复测试因路径校验失败。指定工作区完整临时路径后，core 90 项、desktop 243 项全部通过。短路径兼容性仍待单独确认，未放宽恢复校验。
+
+- [x] **验收 W2-02**　让 B 先成功，再交付 A 的成功和失败，覆盖页数相同、关闭后返回及同 gid 重开，断言实际提交的 URL、gid 和目标一致，过期请求不触发 POST。
 
 <a id="w2-15"></a>
 
@@ -864,7 +872,7 @@
 git status --short
 git diff f2bfebea..HEAD -- core desktop
 git diff HEAD -- core desktop
-.\gradlew.bat :desktop:test --tests "*LibraryOperationsTest" --tests "*ReaderSessionTest" --tests "*GalleryDirectoryTest" --tests "*RedownloadTest" --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
+.\gradlew.bat :desktop:test --tests "*ArchiveDialogControllerTest" --tests "*ArchiveTaskControllerTest" --tests "*LibraryOperationsTest" --tests "*ReaderSessionTest" --tests "*GalleryDirectoryTest" --tests "*RedownloadTest" --tests "*AndroidDbImporterTest" --tests "*ArchiveInstallerTest" --tests "*ArchiveRecoveryTest" --tests "*LatestRequestTest" --configure-on-demand
 .\gradlew.bat :core:test --tests "*SpiderDenTest" --tests "*DownloadEngineTest" --tests "*SpiderQueenTest" --configure-on-demand
 .\gradlew.bat :core:test --rerun :desktop:test --rerun --configure-on-demand
 git diff --check
@@ -879,7 +887,8 @@ git diff --check
 
 | 编号 | 修复提交 | 修复前证据 | 验收测试与结果 | Windows 实测、剩余风险或决定 |
 |---|---|---|---|---|
-| W2-01 第二轮补充 | 工作区，待提交 | 普通更新可丢弃旧归属，归档登记、进度和详情读取异常可能逃逸 | GalleryDirectoryTest、LibraryOperationsTest 新增 5 项通过 | 覆盖文件优先导入、损坏行原文保留、跨来源进度、迟到回调和取消。未手动操作图形界面 |
+| W2-02 | 工作区，待提交 | 表单与画廊分开保存，旧回调能重开弹窗或串用表单 | ArchiveDialogControllerTest 新增 3 项通过 | 已验证阻塞调用、Swing 发布、任务参数和取消，未消耗真实归档额度 |
+| W2-01 第二轮补充 | `e5ddc54b` | 普通更新可丢弃旧归属，归档登记、进度和详情读取异常可能逃逸 | GalleryDirectoryTest、LibraryOperationsTest 新增 5 项通过 | 覆盖文件优先导入、损坏行原文保留、跨来源进度、迟到回调和取消。未手动操作图形界面 |
 | W2-01 第一轮补充 | `8151f01c` | 重下被拒后旧任务暂停，元数据守卫异常逃逸，旧库坏 JSON 阻断启动，多次属性访问重复查库 | RedownloadTest、ReaderSessionTest、GalleryDirectoryTest 新增 6 项通过 | 实测在线新目录联接、元数据联接、迟到错误、活动下载、部分迁移表和 256 页扫描。W2-24 保留界面复验 |
 | W2-01 | `34316368` | 修复前三项回归失败，两个 gid 均能登记，导入未跳过非法或冲突项，旧库越界与重复映射未被拦截 | GalleryDirectoryTest、SpiderMetadataTest、RedownloadTest 通过 | 实测顶层及嵌套 junction，两个 SpiderQueen 页面任务均报告失败并结束，外侧文件保留 |
 | W2-03 | `34316368` | 旧代码仅检查符号链接，事务未保存历史真实根，依据代码审查 | ArchiveInstallerTest、ArchiveRecoveryTest、RedownloadTest 通过 | BACKING_UP、REPLACING 预置真实备份，配置变化或原路径改指向时拒绝恢复。还原后重复恢复成功，另测工作目录、old、new 联接和旧表升级 |
