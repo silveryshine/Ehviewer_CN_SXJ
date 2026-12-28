@@ -6,15 +6,26 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
+// On Windows NOFOLLOW_LINKS expands 8.3 names without equating a junction with its destination.
+// Allow aliases only in the root. Gallery and transaction names are ownership keys.
+private fun sameRootPath(configured: Path, recorded: Path): Boolean {
+    if (configured == recorded) return true
+    return configured.fileSystem.separator == "\\" &&
+        configured.root == recorded.root && configured.nameCount == recorded.nameCount &&
+        configured.toRealPath(NOFOLLOW_LINKS) == recorded.toRealPath(NOFOLLOW_LINKS)
+}
+
 /** The configured root may be on a mounted volume. Pin its identity for the lifetime of a handle. */
 internal fun checkGalleryDirectory(root: Path, target: Path, expectedRealRoot: Path? = null) {
     val parent = root.toAbsolutePath().normalize()
     val child = target.toAbsolutePath().normalize()
-    check(target.toAbsolutePath() == child && child.parent == parent && SpiderDen.isValidDirectoryName(child.fileName.toString())) {
+    val recorded = child.parent
+    check(target.toAbsolutePath() == child && recorded != null &&
+        SpiderDen.isValidDirectoryName(child.fileName.toString()) && sameRootPath(parent, recorded)) {
         "画廊目录无效：$target"
     }
     if (expectedRealRoot != null) check(parent.toRealPath() == expectedRealRoot) { "下载根目录已改变：$parent" }
-    if (!Files.notExists(child, NOFOLLOW_LINKS)) checkChild(parent, child, true)
+    if (!Files.notExists(child, NOFOLLOW_LINKS)) checkChild(recorded, child, true, expectedRealRoot ?: parent.toRealPath())
 }
 
 internal fun checkChild(

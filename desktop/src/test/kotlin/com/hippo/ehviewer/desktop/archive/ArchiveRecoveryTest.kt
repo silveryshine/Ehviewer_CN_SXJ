@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 
 class ArchiveRecoveryTest {
@@ -61,6 +62,58 @@ class ArchiveRecoveryTest {
                         assertEquals("new-${names.first()}", Files.readString(target.resolve(names.first())))
                     }
                 } finally { Files.move(relocated, dir) }
+            }
+        }
+        verifyRestart()
+    }
+
+    @Test fun windowsRootAliasesRecoverInBothDirectionsWithoutRewritingJournalKeys() {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val long = config.toRealPath()
+        val process = ProcessBuilder("cmd.exe", "/d", "/u", "/c", "for %I in (.) do @echo %~fsI")
+            .directory(long.toFile()).start()
+        val output = process.inputStream.bufferedReader(Charsets.UTF_16LE).readText().trim()
+        check(process.waitFor() == 0 && output.isNotEmpty())
+        val short = Path.of(output).normalize()
+        org.junit.Assume.assumeTrue("No 8.3 alias on this volume", short != long)
+        assertEquals(long, short.toRealPath())
+        for ((index, roots) in listOf(short to long, long to short, short to short).withIndex()) {
+            val (recorded, configured) = roots
+            val db = config.resolve("alias-$index.db")
+            val gallery = Files.createDirectory(recorded.resolve("album$index"))
+            val journal = ArchiveJournal(gallery.resolve(".eh-archive-${UUID.randomUUID()}"), 1L)
+            val file = gallery.resolve(names.first())
+            val saved = Files.createDirectories(journal.backup).resolve(file.fileName)
+            val staged = Files.createDirectories(journal.staged).resolve(file.fileName)
+            Files.writeString(saved, "original")
+            Files.writeString(file, "replacement")
+            journal.writePlan(listOf(file), listOf(staged))
+            SqliteRepositories(db).use { it.beginInstall(journal.copy(phase = InstallPhase.REPLACING)) }
+            if (index == 2) {
+                java.sql.DriverManager.getConnection("jdbc:sqlite:$db").use { connection ->
+                    connection.createStatement().use { it.executeUpdate("UPDATE archive_install SET real_root=NULL") }
+                }
+            }
+            SqliteRepositories(db).use { repos ->
+                assertEquals(journal.work, repos.pendingInstall()?.work)
+                repeat(2) { recoverArchiveInstall(repos, configured) }
+                assertNull(repos.pendingInstall())
+                assertEquals("original", Files.readString(file))
+                assertFalse(Files.exists(journal.work))
+            }
+        }
+    }
+
+    @Test fun junctionToSameRootCannotSubstituteForConfiguredPath() {
+        replace(1)
+        val alias = config.resolveSibling("alias-${UUID.randomUUID()}")
+        withDirectoryLink(alias, config) {
+            assertEquals(config.toRealPath(), alias.toRealPath())
+            SqliteRepositories(database).use { repos ->
+                assertThrows(IOException::class.java) { recoverArchiveInstall(repos, alias) }
+                assertEquals(work, repos.pendingInstall()?.work)
+                assertEquals("old-${names.first()}", Files.readString(entry.backup.resolve(names.first())))
+                assertEquals("new-${names.first()}", Files.readString(target.resolve(names.first())))
             }
         }
         verifyRestart()

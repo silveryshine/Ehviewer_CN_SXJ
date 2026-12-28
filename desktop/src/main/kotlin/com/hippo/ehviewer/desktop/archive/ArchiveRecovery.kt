@@ -32,7 +32,7 @@ internal data class ArchiveJournal(
     fun verify(root: Path) {
         val expected = root.toAbsolutePath().normalize()
         // Old journals lack a fingerprint. Only accept their configured, unredirected root.
-        checkGalleryDirectory(expected, target, realRoot ?: expected)
+        checkGalleryDirectory(expected, target, realRoot ?: expected.toRealPath(NOFOLLOW_LINKS))
         check(Files.isDirectory(target, NOFOLLOW_LINKS)) { "画廊目录不可用：$target" }
         if (!Files.notExists(work, NOFOLLOW_LINKS)) {
             checkChild(target, work, true)
