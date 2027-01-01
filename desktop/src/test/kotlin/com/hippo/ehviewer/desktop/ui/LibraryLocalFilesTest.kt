@@ -34,6 +34,7 @@ class LibraryLocalFilesTest {
             LibraryLocalFiles.needsCompletion(
                 LibraryItem.SOURCE_DOWNLOAD,
                 5,
+                present,
                 missing,
             )
         )
@@ -51,17 +52,31 @@ class LibraryLocalFilesTest {
             LibraryLocalFiles.needsCompletion(
                 LibraryItem.SOURCE_DOWNLOAD,
                 3,
+                present,
                 missing,
             )
         )
     }
 
     @Test
-    fun unknownPageCountNeedsCheckForDownloadSource() {
+    fun unknownPageCountWithoutImagesNeedsCompletion() {
         assertTrue(
             LibraryLocalFiles.needsCompletion(
                 LibraryItem.SOURCE_DOWNLOAD,
                 0,
+                emptySet(),
+                emptySet(),
+            )
+        )
+    }
+
+    @Test
+    fun unknownPageCountWithLocalImagesIsNotMissing() {
+        assertFalse(
+            LibraryLocalFiles.needsCompletion(
+                LibraryItem.SOURCE_DOWNLOAD,
+                0,
+                setOf(0, 1),
                 emptySet(),
             )
         )
@@ -69,6 +84,7 @@ class LibraryLocalFilesTest {
             LibraryLocalFiles.needsCompletion(
                 LibraryItem.SOURCE_ZIP,
                 0,
+                emptySet(),
                 emptySet(),
             )
         )

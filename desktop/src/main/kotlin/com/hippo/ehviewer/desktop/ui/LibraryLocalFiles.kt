@@ -49,7 +49,8 @@ internal object LibraryLocalFiles {
     fun needsCompletion(
         sourceType: String,
         knownPages: Int,
+        presentPages: Set<Int>,
         missingPages: Set<Int>,
     ): Boolean = sourceType == LibraryItem.SOURCE_DOWNLOAD &&
-        (knownPages <= 0 || missingPages.isNotEmpty())
+        (presentPages.isEmpty() || (knownPages > 0 && missingPages.isNotEmpty()))
 }

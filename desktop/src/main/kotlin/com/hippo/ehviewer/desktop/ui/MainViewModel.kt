@@ -451,6 +451,7 @@ class MainViewModel {
     private val labelEdits = Mutex()
     private var labelRevision = 0L
     private var activeDownloadIds: Set<Long> = emptySet()
+    private var libraryRefreshDebounceJob: Job? = null
     private val downloadRefreshId = java.util.concurrent.atomic.AtomicLong()
     private var appliedDownloadRefresh = 0L // Swing thread only
 
@@ -2065,6 +2066,8 @@ class MainViewModel {
     }
 
     private fun refreshLibrary() {
+        libraryRefreshDebounceJob?.cancel()
+        libraryRefreshDebounceJob = null
         val initialLabelRevision = labelRevision
         val platform = DesktopBootstrap.get()
         val repos = platform.repositories
@@ -2247,6 +2250,7 @@ class MainViewModel {
         val needsCompletion = LibraryLocalFiles.needsCompletion(
             item.sourceType,
             knownPages,
+            presentPages,
             missingPages,
         )
         var mode: Int? = when (item.imageMode) {
@@ -2656,9 +2660,19 @@ class MainViewModel {
                     }
                 }
                 if (finishedIds.isNotEmpty()) {
-                    logger.info("downloads finished; refreshing library: {}", finishedIds)
+                    logger.info("downloads finished; scheduling library refresh: {}", finishedIds)
                     withContext(Dispatchers.Swing) {
-                        if (route == Route.Library || route is Route.LibraryDetail) refreshLibrary()
+                        if (route == Route.Library || route is Route.LibraryDetail) {
+                            libraryRefreshDebounceJob?.cancel()
+                            libraryRefreshDebounceJob = scope.launch {
+                                delay(2_000)
+                                withContext(Dispatchers.Swing) {
+                                    if (route == Route.Library || route is Route.LibraryDetail) {
+                                        refreshLibrary()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 // 已完成的任务不在下载页展示，无需为几千条历史记录逐张解析图片。
