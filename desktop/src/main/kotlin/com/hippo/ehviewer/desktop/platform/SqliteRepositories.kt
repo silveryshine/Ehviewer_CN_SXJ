@@ -430,6 +430,10 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                     existing.imageMode = info.imageMode
                     changed = true
                 }
+                if (info.ignoreDamagedPages && !existing.ignoreDamagedPages) {
+                    existing.ignoreDamagedPages = true
+                    changed = true
+                }
                 val knownPages = if (info.pages > 0) info.pages else info.downloaded
                 if (knownPages > 0 && existing.pages <= 0) {
                     existing.pages = knownPages
@@ -461,6 +465,7 @@ class SqliteRepositories(file: Path) : Repositories, Closeable {
                 addedTime = info.time
                 lastPage = progress(info.gid)
                 imageMode = info.imageMode
+                ignoreDamagedPages = info.ignoreDamagedPages
             }
             library().upsert(item)
         }

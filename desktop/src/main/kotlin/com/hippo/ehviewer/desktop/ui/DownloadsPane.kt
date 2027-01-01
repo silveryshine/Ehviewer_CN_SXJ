@@ -339,6 +339,13 @@ private fun DownloadRow(
                 } else if (info.time > 0) {
                     Text(formatTime(info.time), style = MaterialTheme.typography.labelSmall)
                 }
+                if (info.ignoreDamagedPages) {
+                    Text(
+                        "已忽略损坏页",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 if (info.state == DownloadInfo.STATE_WAIT && queuePosition != null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -362,9 +369,18 @@ private fun DownloadRow(
                 }
 
                 DownloadInfo.STATE_WAIT,
-                DownloadInfo.STATE_FAILED,
                 DownloadInfo.STATE_PAUSED -> {
                     Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
+                }
+
+                DownloadInfo.STATE_FAILED -> {
+                    Button(onClick = { viewModel.resumeDownload(info.gid) }) { Text("继续") }
+                    if (info.pages > 0 && info.downloaded > 0 && info.downloaded < info.pages) {
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = { viewModel.ignoreDamagedPages(info) }) {
+                            Text("忽略损坏页")
+                        }
+                    }
                 }
 
                 DownloadInfo.STATE_FINISH -> {

@@ -31,6 +31,8 @@ public class LibraryItem extends GalleryInfo implements Cloneable {
     public int width;
     public int height;
     public int imageMode;
+    /** User accepts damaged/missing pages for this local gallery. */
+    public boolean ignoreDamagedPages;
 
     public LibraryItem() {
     }

@@ -330,6 +330,13 @@ private fun LibraryCard(
                         "进度 ${item.lastPage + 1} / ${item.pages}",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    if (item.ignoreDamagedPages) {
+                        Text(
+                            "已忽略损坏页",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     Text(
                         "上次阅读 ${formatTime(item.lastReadTime)}",
                         style = MaterialTheme.typography.bodySmall,

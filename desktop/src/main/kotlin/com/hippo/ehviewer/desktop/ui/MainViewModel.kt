@@ -244,6 +244,7 @@ private data class LibraryCompletionOutcome(
     val upToDate: Int,
     val active: Int,
     val archived: Int,
+    val ignored: Int,
     val originImage: Boolean,
 )
 
@@ -2243,16 +2244,13 @@ class MainViewModel {
         val (fp, presentPages) = LibraryLocalFiles.scan(dir) { fingerprint ->
             // An explicit repair always reads page headers and tails.
             cached?.takeIf {
-                reuseVerifiedPages && it.knownPages == knownPages && it.fingerprint == fingerprint && !it.needsCompletion
+                reuseVerifiedPages && it.knownPages == knownPages && it.fingerprint == fingerprint &&
+                    (item.ignoreDamagedPages || !it.needsCompletion)
             }?.presentPages
         }
         val missingPages = LibraryLocalFiles.missingPages(knownPages, presentPages)
-        val needsCompletion = LibraryLocalFiles.needsCompletion(
-            item.sourceType,
-            knownPages,
-            presentPages,
-            missingPages,
-        )
+        val needsCompletion = !item.ignoreDamagedPages &&
+            LibraryLocalFiles.needsCompletion(item.sourceType, knownPages, presentPages, missingPages)
         var mode: Int? = when (item.imageMode) {
             DownloadInfo.IMAGE_MODE_MIXED -> DownloadInfo.IMAGE_MODE_MIXED
             DownloadInfo.IMAGE_MODE_ORIGIN -> DownloadInfo.IMAGE_MODE_ORIGIN
@@ -2499,6 +2497,97 @@ class MainViewModel {
         completeLibraryDownloads(listOf(item))
     }
 
+    fun ignoreDamagedPages(info: DownloadInfo) {
+        setIgnoreDamagedPages(info.gid, true)
+    }
+
+    /**
+     * Persist a user's decision to keep a gallery with damaged pages.
+     * While ignored, completion downloads skip it and the missing-page filter
+     * does not list it. Existing readable pages remain untouched.
+     */
+    fun setIgnoreDamagedPages(gid: Long, ignored: Boolean) {
+        scope.launch {
+            if (ignored) {
+                withContext(Dispatchers.Swing) { downloadActionError = null }
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val repos = DesktopBootstrap.get().repositories
+                    val item = repos.library().get(gid)
+                        ?: throw IllegalStateException("本地库中找不到该画本")
+                    val download = repos.downloads().get(gid)
+                    if (ignored && download != null &&
+                        (download.state == DownloadInfo.STATE_WAIT ||
+                            download.state == DownloadInfo.STATE_DOWNLOAD ||
+                            download.state == DownloadInfo.STATE_PAUSED)
+                    ) {
+                        throw IllegalStateException("画本正在下载，请先暂停或取消任务")
+                    }
+                    val wasIgnored = download?.ignoreDamagedPages == true
+                    item.ignoreDamagedPages = ignored
+                    repos.library().upsert(item)
+                    var needsCompletion = false
+                    if (!ignored) {
+                        needsCompletion = scanLocalLibraryItem(item, download, reuseVerifiedPages = false).needsCompletion
+                    } else {
+                        libraryScanCache.remove(gid)
+                    }
+                    if (download != null) {
+                        download.ignoreDamagedPages = ignored
+                        if (ignored && download.state != DownloadInfo.STATE_FINISH) {
+                            download.state = DownloadInfo.STATE_FINISH
+                            download.finishTime = System.currentTimeMillis()
+                            download.speed = 0
+                            download.remaining = 0
+                            download.queueOrder = -1
+                        } else if (!ignored && wasIgnored && needsCompletion &&
+                            download.state == DownloadInfo.STATE_FINISH
+                        ) {
+                            download.state = DownloadInfo.STATE_FAILED
+                            download.finishTime = 0
+                            download.speed = 0
+                            download.remaining = maxOf(0L, (download.total - download.downloaded).toLong())
+                        }
+                        repos.downloads().upsert(download)
+                    }
+                    item to needsCompletion
+                }
+            }
+            result.fold(
+                onSuccess = { (item, needsCompletion) ->
+                    withContext(Dispatchers.Swing) {
+                        libraryState = libraryState.copy(
+                            items = libraryState.items.map { if (it.gid == gid) item else it },
+                            missingLocalIds = if (ignored) {
+                                libraryState.missingLocalIds - gid
+                            } else if (needsCompletion) {
+                                libraryState.missingLocalIds + gid
+                            } else {
+                                libraryState.missingLocalIds - gid
+                            },
+                            message = if (ignored) {
+                                "已忽略损坏页：${item.title ?: gid}；补全下载将跳过此画本"
+                            } else {
+                                "已取消忽略损坏页：${item.title ?: gid}"
+                            },
+                        )
+                        if (libraryDetailItem?.gid == gid) libraryDetailItem = item
+                        downloadActionError = null
+                    }
+                    refreshDownloads()
+                },
+                onFailure = { error ->
+                    val message = "设置忽略损坏页失败：${error.message ?: error.javaClass.simpleName}"
+                    withContext(Dispatchers.Swing) {
+                        libraryState = libraryState.copy(message = message)
+                        downloadActionError = message
+                    }
+                },
+            )
+        }
+    }
+
     private fun launchDirectoryAction(library: Boolean, action: suspend () -> Unit) {
         scope.launch(Dispatchers.Swing) {
             if (!library) downloadActionError = null
@@ -2532,9 +2621,14 @@ class MainViewModel {
                 var upToDate = 0
                 var active = 0
                 var archived = 0
+                var ignored = 0
                 for (item in items) {
                     if (item.sourceType != LibraryItem.SOURCE_DOWNLOAD) {
                         archived++
+                        continue
+                    }
+                    if (item.ignoreDamagedPages) {
+                        ignored++
                         continue
                     }
                     val scan = scanLocalLibraryItem(item, downloadStates[item.gid])
@@ -2563,6 +2657,7 @@ class MainViewModel {
                     upToDate = upToDate,
                     active = active,
                     archived = archived,
+                    ignored = ignored,
                     originImage = CoreSettings.getDownloadOriginImage(),
                 )
             }
@@ -2574,6 +2669,7 @@ class MainViewModel {
                         if (outcome.upToDate > 0) append("，本地页面完整 ${outcome.upToDate} 项")
                         if (outcome.active > 0) append("，已在下载队列 ${outcome.active} 项")
                         if (outcome.archived > 0) append("，跳过归档 ${outcome.archived} 项")
+                        if (outcome.ignored > 0) append("，跳过已忽略损坏页 ${outcome.ignored} 项")
                     },
                 )
             }

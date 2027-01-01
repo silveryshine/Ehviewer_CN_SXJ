@@ -41,6 +41,8 @@ public class DownloadInfo extends GalleryInfo {
     public long fileSize = -1;
     /** 等待队列中的顺序，越小越先下载。 */
     public int queueOrder;
+    /** Mirrors LibraryItem.ignoreDamagedPages for the download page marker. */
+    public boolean ignoreDamagedPages;
 
     public DownloadInfo() {
     }

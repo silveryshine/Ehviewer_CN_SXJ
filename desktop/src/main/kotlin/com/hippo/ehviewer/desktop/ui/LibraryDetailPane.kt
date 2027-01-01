@@ -105,13 +105,24 @@ fun LibraryDetailPane(viewModel: MainViewModel, gid: Long) {
                         Text(if (viewModel.isLibraryOrigin(item)) "下载1280px" else "下载原图")
                     }
                 }
+                if (item.ignoreDamagedPages) {
+                    TextButton(onClick = { viewModel.setIgnoreDamagedPages(item.gid, false) }) {
+                        Text("取消忽略损坏页")
+                    }
+                } else if (missingLocalImages) {
+                    TextButton(onClick = { viewModel.setIgnoreDamagedPages(item.gid, true) }) {
+                        Text("忽略损坏页")
+                    }
+                }
             }
             TextButton(onClick = { viewModel.requestLibraryLabel(listOf(item)) }) { Text("修改标签") }
             TextButton(onClick = { showRemove = true }) { Text("移出库") }
         }
         if (downloadSource) {
             Text(
-                if (missingLocalImages) {
+                if (item.ignoreDamagedPages) {
+                    "已忽略损坏页：补全下载和批量补全会跳过此画本；现有图片仍可阅读。"
+                } else if (missingLocalImages) {
                     "此条目存在缺页或页数未知；补全下载会按设置中的默认下载分辨率只补缺失页面，不覆盖已有图片。"
                 } else {
                     "新页全部下载并校验通过后才替换旧页，保留阅读进度和其他文件。混合档重下时统一下载原图。"
